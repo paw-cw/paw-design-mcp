@@ -331,9 +331,69 @@ def restyle_selectors(wb: Workbook, tab=None) -> List[str]:
     return done
 
 
+GRID_STYLE_KEYS = ("RowHeader", "ColumnHeader", "DataCell", "boldConsolidation",
+                   "drawBorderLines", "ColumnWrap", "ruleDerivedState", "securedState")
+
+
+def restyle_grids(wb: Workbook, package, tab=None, reference: str = "single-table") -> Dict[str, list]:
+    """
+    Grids (cube viewers) to the reference grid's look: white fill, no custom
+    border (design rules §6), and, where both books carry it, the styling keys
+    of genericProperties (json-guide §3). Header colours, row height and
+    zero suppression often live inside the query or the server; those are
+    listed as UI passes, never edited.
+    """
+    ref_grid = next((package.get_reference_widget(reference, r["id"])
+                     for r in Workbook(copy.deepcopy(package.reference(reference))).list_widgets()
+                     if r["kind"] == "live:pacubeviewer"), None)
+    ref_mi = _mi(ref_grid) if ref_grid else {}
+    ref_generic = _find_key(ref_mi, "genericProperties")
+    tabs = wb._tabs() if tab is None else [wb._tab(tab)]
+    done, ui = [], []
+    for t in tabs:
+        title = (t.get("title") or {}).get("translationTable", {}).get("Default", "")
+        for w, _group in wb._iter_widgets(t):
+            if kind_of(w) != "live:pacubeviewer":
+                continue
+            mi = _mi(w)
+            if "borderColor" in mi:
+                done.append(f"{w['id']}: removed border {mi.pop('borderColor')!r}")
+            if mi.get("fillColor") != ref_mi.get("fillColor", "color1"):
+                mi["fillColor"] = ref_mi.get("fillColor", "color1")
+                done.append(f"{w['id']}: fill {mi['fillColor']!r}")
+            generic = _find_key(mi, "genericProperties")
+            if isinstance(generic, dict) and isinstance(ref_generic, dict):
+                for key in GRID_STYLE_KEYS:
+                    if key in ref_generic and generic.get(key) != ref_generic[key]:
+                        generic[key] = copy.deepcopy(ref_generic[key])
+                        done.append(f"{w['id']}: genericProperties.{key} from the reference grid")
+            ui.append(f"tab {title!r}: check grid {w['id']} header colours, row height 40 "
+                      "and zero suppression off (they live in the query/server)")
+    wb._log.extend(f"grids: {d}" for d in done)
+    return {"changes": done, "ui_passes": ui}
+
+
+def _find_key(node, key):
+    """First value under 'key' anywhere in node, skipping encoded queries."""
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for k, v in node.items():
+            if k != "queryState":
+                found = _find_key(v, key)
+                if found is not None:
+                    return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_key(v, key)
+            if found is not None:
+                return found
+    return None
+
+
 def apply_header_stack(wb: Workbook, package, tab, book_name: str,
                        page_title: Optional[str] = None, logo_data_uri: Optional[str] = None,
-                       home_page: bool = False) -> Dict[str, list]:
+                       home_page: bool = False, logo_ref: Optional[str] = None) -> Dict[str, list]:
     """
     Design rules §4 header stack on one tab, built from the 'single-table'
     reference book: logo tile (supplied logo or the placeholder), breadcrumb
@@ -348,7 +408,8 @@ def apply_header_stack(wb: Workbook, package, tab, book_name: str,
         raise PawError(f"canvas is {canvas_w:g} wide; run design_convert_to_px first")
     added, ui_passes, notes = [], [], []
 
-    existing = [w for w in wb._widgets(t) if _style_box(w)[1] < 100]
+    logo_existing = wb._locate(logo_ref, tab)[1] if logo_ref else None
+    existing = [w for w in wb._widgets(t) if _style_box(w)[1] < 100 and w is not logo_existing]
     home_groups = [w for w in wb._widgets(t) if w.get("type") == "group"
                    and any(isinstance(_mi(k).get("navigationProperty"), dict)
                            for k in w.get("items", []))]
@@ -363,18 +424,24 @@ def apply_header_stack(wb: Workbook, package, tab, book_name: str,
         "breadcrumb": "model0000019f60aca141_00000000",
         "title": "model0000019f60665fc7_00000000",
     }
-    if logo_data_uri:
-        node = {"id": "x", "style": {}, "type": "widget", "relatedLayouts": "",
-                "features": {"Models_internal": {
-                    "type": "image", "imageLink": logo_data_uri, "visTypeLocked": True,
-                    "altText": {"translationTable": {"Default": "Logo"}},
-                    "name": {"translationTable": {"Default": "Logo"}}}}}
+    if logo_existing is not None:
+        # the book's own logo image, used as supplied: moved into the tile, ID kept
+        logo_existing.setdefault("style", {}).update(
+            {"left": "32px", "top": "20px", "width": "48px", "height": "48px"})
+        added.append(f"logo tile: the book's own logo {logo_existing['id']} moved to 32, 20 · 48 x 48")
     else:
-        node = package.get_reference_widget(ref, pieces["logo"])
-    r = wb.insert_widget(tab, node, x=32, y=20)
-    st = wb._locate(r["id"], tab)[1]["style"]
-    st["width"], st["height"] = "48px", "48px"
-    added.append(f"logo tile {r['id']} ({'supplied logo' if logo_data_uri else 'placeholder'})")
+        if logo_data_uri:
+            node = {"id": "x", "style": {}, "type": "widget", "relatedLayouts": "",
+                    "features": {"Models_internal": {
+                        "type": "image", "imageLink": logo_data_uri, "visTypeLocked": True,
+                        "altText": {"translationTable": {"Default": "Logo"}},
+                        "name": {"translationTable": {"Default": "Logo"}}}}}
+        else:
+            node = package.get_reference_widget(ref, pieces["logo"])
+        r = wb.insert_widget(tab, node, x=32, y=20)
+        st = wb._locate(r["id"], tab)[1]["style"]
+        st["width"], st["height"] = "48px", "48px"
+        added.append(f"logo tile {r['id']} ({'supplied logo' if logo_data_uri else 'placeholder'})")
 
     crumb = clean_book_name(book_name)
     r = wb.insert_widget(tab, package.get_reference_widget(ref, pieces["breadcrumb"]), x=94, y=2)

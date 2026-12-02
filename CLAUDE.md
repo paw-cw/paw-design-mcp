@@ -31,8 +31,10 @@ paw_mcp/
                      # links, ids, reading order)
   design_package.py  # the design package: docs, reference books, icons, prompts
   design_rules.py    # check() = json-guide §12 + self-check; mechanical operations:
-                     # convert_to_px, fix_page_settings, fix_palette,
-                     # restyle_selectors, change_width, apply_header_stack
+                     # convert_to_px, fix_page_settings, fix_palette, restyle_selectors,
+                     # restyle_grids, change_width, apply_header_stack (logo_ref reuses
+                     # the book's own logo); Workbook.replace_widget rebuilds a widget
+                     # from a reference component keeping its ID, box, text and actions
   history.py         # book versions in a local git repo; optional GitHub remote
 tests/               # pytest; package tests skip without PAW_DESIGN_DIR
 local/               # gitignored: client exports and one-off scripts, never published
@@ -83,11 +85,16 @@ book-history/        # gitignored: the version history repo (its own git repo)
   page settings → header stack → `design_check` (4 errors → 0) → push to a copy worked:
   the copy in PAW equals the pushed book, the original was untouched, no protected data
   changed, and restoring the pulled version and pushing it gave a copy identical to the
-  original. Two test copies were left in that folder: "Test - redesigned (MCP check)" and
-  "Test - rollback (MCP check)".
+  original. The two test copies made then were deleted afterwards.
 - Sessions live in memory per server process; `workbook_restore` rebuilds a session from
   the history (meta.json + the latest pull as the baseline) after a restart.
 - A tool that changes nothing adds no version; a push is always recorded.
+- Grid styling (header colours, row height, `genericProperties`, `uiState`) was not in the
+  book JSON of the PAaaS books or the reference grid: it lives in the encoded query, so
+  `restyle_grids` only sets fill/border and lists the rest as UI passes.
+- First real restyle (Test1, 2026-12-02): 4 grids in 2 rows of 2 (no package pattern
+  fits; closest call: half-width 672 grids, table titles, per-grid tertiary buttons on the
+  title row). Pushed to the copy 'Test1 - redesigned'; the original is unchanged.
 
 ## Working conventions
 

@@ -743,6 +743,21 @@ def workbook_insert_reference_widget(book: str, tab: Union[str, int], reference:
 
 @mcp.tool()
 @_versioned
+def workbook_replace_with_reference(book: str, ref: Union[str, int], reference: str,
+                                     reference_ref: str,
+                                     tab: Optional[Union[str, int]] = None) -> Dict:
+    """ Rebuild a widget from a reference component (design rules §1: rebuild
+    from the reference, move the client's content in). The widget keeps its
+    ID, box, name, text, actions and draw order; only its look comes from
+    the reference. E.g. a button rebuilt from a tertiary button in the
+    'buttons' book, a title rebuilt from a table title in 'single-table'.
+    Data widgets (grids, selectors, charts) can't be rebuilt this way. """
+    node = _get_package().get_reference_widget(reference, reference_ref, whole_group=False)
+    return _wb(book).replace_widget(ref, node, tab=tab)
+
+
+@mcp.tool()
+@_versioned
 def workbook_clone_widget(book: str, ref: Union[str, int], tab: Optional[Union[str, int]] = None,
                            dx: float = 20, dy: float = 20, force: bool = False,
                            from_tab: Optional[Union[str, int]] = None) -> Dict:
@@ -804,6 +819,16 @@ def design_restyle_selectors(book: str, tab: Optional[Union[str, int]] = None) -
 
 @mcp.tool()
 @_versioned
+def design_restyle_grids(book: str, tab: Optional[Union[str, int]] = None) -> Dict:
+    """ Grids to the reference grid's look: white fill, no custom border,
+    reference styling keys where the book carries them. Header colours, row
+    height and zero suppression come back as UI passes (they live in the
+    query or on the server). Positions are not changed. """
+    return design_rules.restyle_grids(_wb(book), _get_package(), tab=tab)
+
+
+@mcp.tool()
+@_versioned
 def design_change_width(book: str, target: str) -> Dict:
     """ Laptop 1440 <-> Docked 1920 (json-guide §4). Only on request: the
     default width is Laptop. Widgets that fit no rule stay as they are and are
@@ -816,15 +841,17 @@ def design_change_width(book: str, target: str) -> Dict:
 def design_apply_header_stack(book: str, tab: Union[str, int], book_name: str,
                                page_title: Optional[str] = None,
                                logo_data_uri: Optional[str] = None,
-                               home_page: bool = False) -> Dict:
+                               home_page: bool = False,
+                               logo_ref: Optional[str] = None) -> Dict:
     """ Add the design rules §4 header stack to a tab, from the reference
-    books: logo tile (a 'data:' PNG/JPEG URI, else the placeholder), breadcrumb
+    books: logo tile (the book's own logo image if 'logo_ref' names it, else a
+    'data:' PNG/JPEG URI, else the placeholder), breadcrumb
     'Home / <book name>', page title (default: the tab name), header rule, and
     the Home link (an existing one is reused; a new one is unlinked, a UI
     pass). Old header widgets are reported in 'notes', not removed. """
     return design_rules.apply_header_stack(_wb(book), _get_package(), tab, book_name,
                                            page_title=page_title, logo_data_uri=logo_data_uri,
-                                           home_page=home_page)
+                                           home_page=home_page, logo_ref=logo_ref)
 
 
 # --- Prompts ---------------------------------------------------------------------

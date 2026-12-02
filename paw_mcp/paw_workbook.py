@@ -989,6 +989,47 @@ class Workbook:
         return {"id": new["id"], "kind": kind_of(new), "tab": self._tab_index(tab_node),
                 "children": [c.get("id") for c in self._descendants(new)]}
 
+    def replace_widget(self, ref: Any, node: dict, tab: Any = None) -> dict:
+        """
+        Rebuild a widget from another book's component (design rules §1:
+        rebuild from the reference, move the client's content in). The new
+        widget keeps the old one's ID, box, name, visible text and actions
+        (navigationProperty, runProcessProperty), and its place in the draw
+        order, so links and later exports still match (json-guide §2).
+        Refuses live widgets: their query can't move into another widget.
+        """
+        t, old, idx = self._locate(ref, tab)
+        if is_live(old) or old.get("type") == "group":
+            raise PawError(f"{old['id']} is {kind_of(old)}; only plain widgets can be rebuilt")
+        if is_live(node):
+            raise PawError("the replacement must not be a live (data) widget")
+        omi, text = _mi(old), self._label_of(old)
+        new = copy.deepcopy(node)
+        wid = old["id"]
+        new["id"] = wid
+        new.pop("from", None)
+        new["style"] = copy.deepcopy(old.get("style", {}))
+        nmi = new.setdefault("features", {}).setdefault("Models_internal", {})
+        nmi["id"] = wid
+        markup = _content_html(nmi)
+        if markup:
+            _set_content_html(nmi, _reid_content(markup, wid))
+        for key in ("navigationProperty", "runProcessProperty"):
+            if key in omi:
+                nmi[key] = copy.deepcopy(omi[key])
+            else:
+                nmi.pop(key, None)
+        if "name" in omi:
+            nmi["name"] = copy.deepcopy(omi["name"])
+        for hex6 in sorted(set(re.findall(r"customColor([0-9A-Fa-f]{6})", json.dumps(new)))):
+            if not any(c.lstrip("#") == hex6 for c in self._palette()):
+                self._palette().append("#" + hex6)
+        self._parent_items(t, old)[idx] = new
+        if text and _content_html(nmi):
+            self.set_text(wid, text)  # the id is unique in the book
+        self._log.append(f"rebuild {wid} as {kind_of(new)} from a reference component")
+        return {"id": wid, "kind": kind_of(new), "was": kind_of(old), "text": text}
+
     def delete_widget(self, ref: Any, force: bool = False,
                       tab: Any = None) -> dict:
         tab, w, idx = self._locate(ref, tab)

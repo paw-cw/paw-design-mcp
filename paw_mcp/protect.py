@@ -56,7 +56,10 @@ def _protected_paths(doc: dict) -> Dict[str, str]:
             for k, v in node.items():
                 path = f"{rel}/{k}" if rel else k
                 if k.lower() in PROTECTED_KEYS:
-                    found[f"{anchor}:{path}"] = _hash(v)
+                    # an empty value carries nothing to protect (e.g. a button
+                    # with navigationProperty false has no link)
+                    if v not in (None, False, "", [], {}):
+                        found[f"{anchor}:{path}"] = _hash(v)
                 else:
                     walk(v, anchor, path)
         elif isinstance(node, list):
