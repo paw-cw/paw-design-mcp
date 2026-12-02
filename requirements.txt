@@ -1,0 +1,2 @@
+PAWPy @ git+https://github.com/paw-cw/pawpy.git@v0.2.0
+mcp[cli]<2

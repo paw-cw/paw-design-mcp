@@ -1,0 +1,441 @@
+# -*- coding: utf-8 -*-
+""" The PAW design package's mechanical rules as code: a check (json-guide §12,
+design rules §13) and the operations whose result the rules fully decide.
+
+Everything here works on a paw_workbook.Workbook in memory. Design calls the
+rules leave open (KPI cards, charts, the launcher, the consistency check) stay
+with the model, using the workbook tools and reference components.
+"""
+import copy
+import json
+import re
+from typing import Dict, List, Optional
+
+from paw_mcp import protect
+from paw_mcp.paw_workbook import (
+    PawError, Workbook, _content_html, _fmt_px, _mi, _px, _set_content_html, _unit, kind_of,
+)
+
+LAPTOP, DOCKED, CANVAS_H = 1440, 1920, 1440
+DELTA = DOCKED - LAPTOP
+MARGIN = 32
+TOL = 2  # px tolerance when matching the rules' sizes
+
+
+def _style_box(w: dict):
+    st = w.get("style", {})
+    return _px(st.get("left")), _px(st.get("top")), _px(st.get("width")), _px(st.get("height"))
+
+
+def clean_book_name(name: str) -> str:
+    """Design rules §4: drop the leading number and any copy suffix
+    ('8. Reports - 3' -> 'Reports')."""
+    name = re.sub(r"^\s*\d+\.\s*", "", name or "")
+    return re.sub(r"\s*-\s*\d+\s*$", "", name).strip()
+
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+
+def check(wb: Workbook) -> dict:
+    """
+    The book against the package's 'Before handing back JSON' list and
+    self-check. Errors block a push; warnings and the self-check go in the
+    report to the consultant.
+    """
+    errors: List[str] = []
+    warnings: List[str] = []
+    doc, lay = wb.doc, wb.doc.get("layout", {})
+
+    try:
+        json.loads(json.dumps(doc))
+    except (TypeError, ValueError) as e:
+        errors.append(f"book is not valid JSON: {e}")
+
+    diff = protect.compare(wb.baseline_snapshot, doc)
+    for p in diff["changed"]:
+        errors.append(f"protected data changed (queries, data, IDs and links are never edited): {p}")
+    for t in diff["missing_tabs"]:
+        errors.append(f"tab {t} was removed (tabs are never removed)")
+    for p in diff["removed"]:
+        warnings.append(f"protected data removed with its widget: {p} - list why in the change list")
+
+    for i in wb.validate(new_only=True):
+        if i["level"] == "error":
+            errors.append(i["msg"])
+        elif "disagrees with" not in i["msg"]:  # markup-class heuristic, not a design rule
+            warnings.append(i["msg"])
+
+    # page settings (json-guide §3, §12)
+    if lay.get("fitPage") is not False:
+        errors.append("layout.fitPage must be false (Fit page off)")
+    if lay.get("layoutPositioning") != "absolute":
+        errors.append("layout.layoutPositioning must be 'absolute'")
+    ps = lay.get("pageSize") or {}
+    if ps.get("width") not in (LAPTOP, DOCKED) or ps.get("height") != CANVAS_H:
+        errors.append(f"pageSize {ps.get('width')}x{ps.get('height')} must be 1440x1440 or 1920x1440")
+    if "tabBackgroundColor" in lay:
+        errors.append("layout has a tabBackgroundColor override (remove it)")
+    for t in wb._tabs():
+        title = (t.get("title") or {}).get("translationTable", {}).get("Default", t.get("id"))
+        if "tabBackgroundColor" in t:
+            errors.append(f"tab {title!r} has a tabBackgroundColor override (remove it)")
+        if (t.get("properties") or {}).get("defaultZoom") == "fitPage":
+            errors.append(f"tab {title!r} has defaultZoom 'fitPage' (remove it)")
+        page = wb._page(t)
+        if page.get("layoutPositioning") != "absolute":
+            errors.append(f"tab {title!r}: page layoutPositioning must be 'absolute'")
+        for w in wb._widgets(t):
+            if "%" in "".join(str(v) for v in (w.get("style") or {}).values()):
+                warnings.append(f"tab {title!r}: {w['id']} is positioned in % (convert to px)")
+                break
+
+    # colours (json-guide §8): every customColor listed, same letter case
+    listed = {c.lstrip("#") for c in wb._palette()}
+    for hex6 in sorted(set(re.findall(r"customColor([0-9A-Fa-f]{6})", json.dumps(doc)))):
+        if hex6 not in listed:
+            errors.append(f"customColor{hex6} is used but not in properties.customColors.colors "
+                          f"in that letter case")
+
+    # shapes (json-guide §6): viewBox matches the box, icons keep 0 0 16 16
+    for t in wb._tabs():
+        for w, group in wb._iter_widgets(t):
+            if kind_of(w) != "shape" or group is not None:
+                continue
+            svg = _content_html(_mi(w))
+            m = re.search(r'viewBox="\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*"', svg)
+            if not m:
+                continue
+            vw, vh = float(m.group(1)), float(m.group(2))
+            if (vw, vh) == (16, 16):
+                continue
+            _, _, bw, bh = _style_box(w)
+            if _unit(w.get("style", {}).get("width")) == "px" and (abs(vw - bw) > 1 or abs(vh - bh) > 1):
+                warnings.append(f"{w['id']}: shape viewBox {vw:g}x{vh:g} does not match its "
+                                f"{bw:g}x{bh:g} box (it will stretch)")
+
+    self_check = []
+    for t in diff["tabs"]:
+        self_check.append({
+            "tab": t["tab"],
+            "widgets_before_after": t["widgets"],
+            "selectors_before_after": t["selectors"],
+            "order_unchanged": t["order_unchanged"],
+            "removed_widgets": t["removed_ids"],
+            "new_widgets": len(t["new_ids"]),
+        })
+        if t["selectors"][1] < t["selectors"][0]:
+            errors.append(f"tab {t['tab']!r}: selectors {t['selectors'][0]} -> {t['selectors'][1]} "
+                          "(selectors survive)")
+        if not t["order_unchanged"]:
+            warnings.append(f"tab {t['tab']!r}: widget reading order changed (keep the source's order)")
+    return {"ok": not errors, "errors": errors, "warnings": warnings,
+            "self_check": {"tabs": self_check, "new_tabs": diff["new_tabs"]}}
+
+
+# ---------------------------------------------------------------------------
+# operations
+# ---------------------------------------------------------------------------
+
+def fix_page_settings(wb: Workbook) -> List[str]:
+    """json-guide §3: Fit page off, positioning absolute, no tab strip colour,
+    white page fill, page css 'templateBox aspectRatio_default'."""
+    lay, done = wb.doc["layout"], []
+
+    def setv(obj, key, value, label):
+        if obj.get(key) != value:
+            obj[key] = value
+            done.append(f"{label}.{key} = {value!r}")
+
+    def drop(obj, key, label):
+        if key in obj:
+            done.append(f"removed {label}.{key} ({obj.pop(key)!r})")
+
+    setv(lay, "fitPage", False, "layout")
+    setv(lay, "layoutPositioning", "absolute", "layout")
+    setv(lay, "css", " fill-color1", "layout")
+    setv(lay, "fillColor", "color1", "layout")
+    drop(lay, "tabBackgroundColor", "layout")
+    for t in wb._tabs():
+        title = (t.get("title") or {}).get("translationTable", {}).get("Default", t.get("id"))
+        label = f"tab {title!r}"
+        drop(t, "tabBackgroundColor", label)
+        setv(t, "css", " fill-color1", label)
+        props = t.setdefault("properties", {})
+        setv(props, "backgroundColor", "color1", label + ".properties")
+        if props.get("defaultZoom") == "fitPage":
+            drop(props, "defaultZoom", label + ".properties")
+        page = wb._page(t)
+        setv(page, "layoutPositioning", "absolute", label + " page")
+        setv(page, "css", "templateBox aspectRatio_default", label + " page")
+    wb._log.extend(f"page settings: {d}" for d in done)
+    return done
+
+
+def fix_palette(wb: Workbook) -> List[str]:
+    """json-guide §8: every customColorRRGGBB used anywhere is listed in
+    properties.customColors.colors in exactly that letter case."""
+    listed = {c.lstrip("#") for c in wb._palette()}
+    done = []
+    for hex6 in sorted(set(re.findall(r"customColor([0-9A-Fa-f]{6})", json.dumps(wb.doc)))):
+        if hex6 not in listed:
+            wb._palette().append("#" + hex6)
+            listed.add(hex6)
+            done.append(f"palette += #{hex6}")
+    wb._log.extend(done)
+    return done
+
+
+def convert_to_px(wb: Workbook) -> List[str]:
+    """
+    json-guide §3 / design rules §1: px = % x the source canvas (its width for
+    left and width, its height for top and height). Group children stay in %
+    of their group; the group's own box becomes px. Then the canvas becomes
+    Laptop 1440 x 1440, unless the book is already 1920 wide.
+    """
+    src_w, src_h = wb.page_size()
+    done = []
+    for t in wb._tabs():
+        for w in wb._widgets(t):
+            st = w.get("style") or {}
+            changed = False
+            for key, dim in (("left", src_w), ("width", src_w), ("top", src_h), ("height", src_h)):
+                if _unit(st.get(key)) == "%":
+                    st[key] = _fmt_px(_px(st[key]) / 100.0 * dim)
+                    changed = True
+            if changed:
+                done.append(f"{w['id']}: % -> px")
+    width = DOCKED if src_w == DOCKED else LAPTOP
+    wb.doc["layout"]["pageSize"] = {"width": width, "height": CANVAS_H}
+    done.append(f"pageSize {src_w:g}x{src_h:g} -> {width}x{CANVAS_H}")
+    wb.doc["layout"]["layoutPositioning"] = "absolute"
+    for t in wb._tabs():
+        wb._page(t)["layoutPositioning"] = "absolute"
+    wb._log.append(f"converted to px ({len(done) - 1} widgets), canvas {width}x{CANVAS_H}")
+    return done
+
+
+def _rewrite_svg_width(svg: str, old_w: float, new_w: float) -> str:
+    """For full-width shapes: viewBox width and horizontal lines follow the box."""
+    old = f"{old_w:g}"
+    svg = re.sub(rf'(viewBox="\s*[-\d.]+\s+[-\d.]+\s+){re.escape(old)}(\s)', rf"\g<1>{new_w:g}\2", svg)
+    svg = re.sub(rf"([hH]){re.escape(old)}(?![\d.])", rf"\g<1>{new_w:g}", svg)
+    return svg
+
+
+def change_width(wb: Workbook, target: str) -> Dict[str, list]:
+    """
+    json-guide §4 and the DOCKED section of PAW-prompts.md: Laptop 1440 <->
+    Docked 1920, horizontal only, delta 480. Widgets are classified by the
+    rules' own sizes; one that fits no rule stays as it is and is reported.
+    """
+    target = target.lower()
+    if target not in ("laptop", "docked"):
+        raise PawError("target must be 'laptop' or 'docked'")
+    cur_w, _ = wb.page_size()
+    new_canvas = DOCKED if target == "docked" else LAPTOP
+    if cur_w not in (LAPTOP, DOCKED):
+        raise PawError(f"canvas is {cur_w:g} wide; run design_convert_to_px first")
+    if cur_w == new_canvas:
+        return {"changed": [], "unclassified": [], "note": [f"already {target} ({new_canvas})"]}
+    sign = 1 if new_canvas > cur_w else -1
+    d = sign * DELTA
+    cw = cur_w - 2 * MARGIN
+    tile_w, new_tile_w = (320, 440) if sign > 0 else (440, 320)
+    pitch, new_pitch = (352, 472) if sign > 0 else (472, 352)
+    half, new_half = ((cw - 32) / 2, (cw + d - 32) / 2)
+    split_w, new_split_w = (872, 1352) if sign > 0 else (1352, 872)
+
+    def near(a, b):
+        return abs(a - b) <= TOL
+
+    changed, unclassified = [], []
+    for t in wb._tabs():
+        title = (t.get("title") or {}).get("translationTable", {}).get("Default", "")
+        for w in wb._widgets(t):
+            st = w.get("style") or {}
+            if any(_unit(st.get(k)) == "%" for k in ("left", "width")):
+                raise PawError(f"{w['id']} is in %; run design_convert_to_px first")
+            x, _, width, _ = _style_box(w)
+            label = f"{title}: {w['id']} ({kind_of(w)})"
+            rule = None
+            if (near(x, 0) and near(width, cur_w)) or (near(x, MARGIN) and near(width, cw)):
+                st["width"] = _fmt_px(width + d)
+                rule = "full-width: width +-480"
+                if kind_of(w) == "shape":
+                    mi = _mi(w)
+                    _set_content_html(mi, _rewrite_svg_width(_content_html(mi), width, width + d))
+            elif near(width, tile_w) and near((x - MARGIN) % pitch, 0):
+                st["width"] = _fmt_px(new_tile_w)
+                st["left"] = _fmt_px(MARGIN + round((x - MARGIN) / pitch) * new_pitch)
+                rule = f"tile: width {tile_w} -> {new_tile_w}, pitch {pitch} -> {new_pitch}"
+            elif near(width, half):
+                st["width"] = _fmt_px(new_half)
+                if x > cur_w / 2:
+                    st["left"] = _fmt_px(MARGIN + new_half + 32)
+                rule = f"compact chart / text column: width {half:g} -> {new_half:g}"
+            elif near(width, split_w):
+                st["width"] = _fmt_px(new_split_w)
+                rule = f"split grid right: width {split_w} -> {new_split_w}"
+            elif near(x + width, cur_w - MARGIN) and x > cur_w / 2:
+                st["left"] = _fmt_px(x + d)
+                rule = "right-anchored: left +-480"
+            elif x + width <= cur_w / 2 + TOL or x < cur_w / 2:
+                continue  # left-anchored: unchanged
+            else:
+                unclassified.append(f"{label} at x{x:g} w{width:g}")
+                continue
+            nx, _, nwid, _ = _style_box(w)
+            changed.append(f"{label}: {x:g} x {width:g} -> {nx:g} x {nwid:g} ({rule})")
+    wb.doc["layout"]["pageSize"]["width"] = new_canvas
+    wb._log.append(f"width {cur_w:g} -> {new_canvas} ({len(changed)} widgets)")
+    return {"changed": changed, "unclassified": unclassified,
+            "note": [f"canvas {cur_w:g} -> {new_canvas}"]}
+
+
+def restyle_selectors(wb: Workbook, tab=None) -> List[str]:
+    """
+    Design rules §4: selectors use the default style - remove any custom fill
+    or border from the outer selector, 40 high (with min/max height when the
+    book carries them), shown as a dropdown, not a list. Positions are left
+    to the layout, since a selector that filters one grid sits above it.
+    """
+    tabs = wb._tabs() if tab is None else [wb._tab(tab)]
+    done = []
+    for t in tabs:
+        for w, group in wb._iter_widgets(t):
+            if kind_of(w) != "live:paselector":
+                continue
+            mi = _mi(w)
+            for key in ("fillColor", "borderColor"):
+                if key in mi:
+                    done.append(f"{w['id']}: removed {key} {mi.pop(key)!r}")
+            st = w.get("style") or {}
+            if group is None and _unit(st.get("height")) == "px":
+                for key in ("height", "min-height", "max-height"):
+                    if key in st and st[key] != "40px":
+                        done.append(f"{w['id']}: {key} {st[key]} -> 40px")
+                        st[key] = "40px"
+
+            def no_list(node):
+                if isinstance(node, dict):
+                    for k, v in node.items():
+                        if k == "showAsList" and v is True:
+                            node[k] = False
+                            done.append(f"{w['id']}: showAsList -> false")
+                        else:
+                            no_list(v)
+            no_list(mi.get("properties") or {})
+    wb._log.extend(f"selectors: {d}" for d in done)
+    return done
+
+
+def apply_header_stack(wb: Workbook, package, tab, book_name: str,
+                       page_title: Optional[str] = None, logo_data_uri: Optional[str] = None,
+                       home_page: bool = False) -> Dict[str, list]:
+    """
+    Design rules §4 header stack on one tab, built from the 'single-table'
+    reference book: logo tile (supplied logo or the placeholder), breadcrumb
+    'Home / <book>', page title (default: the tab name), header rule, and the
+    Home link group (reused if the tab has one, else built unlinked: a UI pass).
+    Existing widgets in the header area are reported, not removed.
+    """
+    t = wb._tab(tab)
+    tab_title = (t.get("title") or {}).get("translationTable", {}).get("Default", "")
+    canvas_w, _ = wb.page_size()
+    if canvas_w not in (LAPTOP, DOCKED):
+        raise PawError(f"canvas is {canvas_w:g} wide; run design_convert_to_px first")
+    added, ui_passes, notes = [], [], []
+
+    existing = [w for w in wb._widgets(t) if _style_box(w)[1] < 100]
+    home_groups = [w for w in wb._widgets(t) if w.get("type") == "group"
+                   and any(isinstance(_mi(k).get("navigationProperty"), dict)
+                           for k in w.get("items", []))]
+    for w in existing:
+        if w not in home_groups:
+            notes.append(f"existing widget in the header area: {w['id']} ({kind_of(w)}, "
+                         f"'{wb._label_of(w)[:40]}') - remove it if the new header replaces it")
+
+    ref = "single-table"
+    pieces = {
+        "logo": "model0000019f606762fc_00000000",
+        "breadcrumb": "model0000019f60aca141_00000000",
+        "title": "model0000019f60665fc7_00000000",
+    }
+    if logo_data_uri:
+        node = {"id": "x", "style": {}, "type": "widget", "relatedLayouts": "",
+                "features": {"Models_internal": {
+                    "type": "image", "imageLink": logo_data_uri, "visTypeLocked": True,
+                    "altText": {"translationTable": {"Default": "Logo"}},
+                    "name": {"translationTable": {"Default": "Logo"}}}}}
+    else:
+        node = package.get_reference_widget(ref, pieces["logo"])
+    r = wb.insert_widget(tab, node, x=32, y=20)
+    st = wb._locate(r["id"], tab)[1]["style"]
+    st["width"], st["height"] = "48px", "48px"
+    added.append(f"logo tile {r['id']} ({'supplied logo' if logo_data_uri else 'placeholder'})")
+
+    crumb = clean_book_name(book_name)
+    r = wb.insert_widget(tab, package.get_reference_widget(ref, pieces["breadcrumb"]), x=94, y=2)
+    w = wb._locate(r["id"], tab)[1]
+    mi = _mi(w)
+    markup = _content_html(mi)
+    if home_page:
+        markup = re.sub(r"(<span[^>]*>)( / [^<]*)(</span>)", r"\1\3", markup, count=1)
+    else:
+        markup = re.sub(r"(<span[^>]*>) / [^<]*(</span>)", rf"\g<1> / {crumb}\g<2>", markup, count=1)
+    _set_content_html(mi, markup)
+    added.append(f"breadcrumb {r['id']}: 'Home{'' if home_page else ' / ' + crumb}'")
+
+    title = "Welcome" if home_page else (page_title or tab_title)
+    r = wb.insert_widget(tab, package.get_reference_widget(ref, pieces["title"]), x=94, y=20)
+    wb.set_text(r["id"], title, tab=tab)
+    added.append(f"page title {r['id']}: {title!r}")
+
+    rule_ref = [x for x in package.reference_summary(ref).splitlines() if "shape" in x and "x0 y100" in x]
+    rule_id = rule_ref[0].split()[0]
+    r = wb.insert_widget(tab, package.get_reference_widget(ref, rule_id), x=0, y=100)
+    rw = wb._locate(r["id"], tab)[1]
+    if canvas_w != LAPTOP:
+        rw["style"]["width"] = _fmt_px(canvas_w)
+        rmi = _mi(rw)
+        _set_content_html(rmi, _rewrite_svg_width(_content_html(rmi), LAPTOP, canvas_w))
+    added.append(f"header rule {r['id']} at y100")
+
+    if not home_page:
+        if home_groups:
+            g = home_groups[0]
+            g["style"].update({"left": "102px", "top": "8px", "width": "44px", "height": "24px"})
+            items = wb._parent_items(t, g)
+            items.remove(g)
+            items.append(g)  # after breadcrumb and title, so it stacks on top
+            added.append(f"Home link: reused group {g['id']} (link kept as it is)")
+        else:
+            btn = copy.deepcopy(package.get_reference_widget("buttons", _first_button_id(package)))
+            bmi = _mi(btn)
+            bmi["navigationProperty"] = False
+            bmi["runProcessProperty"] = False
+            bmi["fillColor"], bmi["borderColor"] = "transparent", "transparent"
+            markup = re.sub(r"(?<![\w-])fill-[A-Za-z0-9]+", "fill-transparent", _content_html(bmi))
+            markup = re.sub(r"(?<![\w-])border-[A-Za-z0-9]+", "border-transparent", markup)
+            markup = re.sub(r"(<p[^>]*>)(.*?)(</p>)", r"\1\3", markup, count=1, flags=re.S)
+            _set_content_html(bmi, markup)
+            bmi["name"] = ""
+            btn["style"] = {"top": "0%", "left": "0%", "width": "100%", "height": "100%"}
+            group = {"id": "x", "style": {"top": "8px", "left": "102px", "width": "44px",
+                                          "height": "24px"},
+                     "type": "group", "relatedLayouts": "", "items": [btn]}
+            r = wb.insert_widget(tab, group)
+            added.append(f"Home link group {r['id']} (unlinked)")
+            ui_passes.append(f"tab {tab_title!r}: set the Home link to the home book")
+    wb._log.append(f"header stack on tab {tab_title!r}")
+    return {"added": added, "ui_passes": ui_passes, "notes": notes}
+
+
+def _first_button_id(package) -> str:
+    for line in package.reference_summary("buttons").splitlines():
+        parts = line.split()
+        if len(parts) > 1 and parts[1] == "actionButton":
+            return parts[0]
+    raise PawError("no actionButton in the 'buttons' reference book")

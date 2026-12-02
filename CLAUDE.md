@@ -1,0 +1,100 @@
+# PAW MCP server
+
+## What this is
+
+An MCP server for IBM Planning Analytics Workspace (PAW), private and not published. It
+combines three things:
+
+- **PAWPy** (`paw-cw/pawpy`, installed from GitHub at a tag): the PAW REST API - assets,
+  users and groups, book content.
+- **`paw_mcp/paw_workbook.py`**: safe, targeted edits to a book's JSON (move, resize, text,
+  colour, shapes, icons, groups) that never decode or rewrite `queryState`.
+- **The PAW design package** (rules, JSON guide, icons, prompts, reference books), read at
+  run time from the folder in `PAW_DESIGN_DIR` (today `C:\PyProjects\hakan\PAW package`).
+  The package belongs to its own authors and is written for a claude.ai Project; never
+  edit it from here, and never copy it into this repo.
+
+The goal: restyle PAW books to the design package without copy/paste. Claude pulls a book
+from PAW, edits it with tools, `design_check` holds it to the package's rules, every stage
+is versioned, and the consultant chooses whether to push to the original or to a copy.
+
+## Layout
+
+```
+paw_mcp/
+  server.py          # FastMCP app: tools, resources (paw-design://...), prompts.
+                     # Run: python -m paw_mcp.server (stdio)
+  connection.py      # PAW_BASE_URL + PAW_ACCESS_TOKEN from env / repo-root .env
+  paw_workbook.py    # Workbook: read and edit book JSON; groups, text widgets,
+                     # % and px, fresh ids in the package's 'model<16hex>_00000000' form
+  protect.py         # snapshot/compare of what must never change (queries, data,
+                     # links, ids, reading order)
+  design_package.py  # the design package: docs, reference books, icons, prompts
+  design_rules.py    # check() = json-guide §12 + self-check; mechanical operations:
+                     # convert_to_px, fix_page_settings, fix_palette,
+                     # restyle_selectors, change_width, apply_header_stack
+  history.py         # book versions in a local git repo; optional GitHub remote
+tests/               # pytest; package tests skip without PAW_DESIGN_DIR
+local/               # gitignored: client exports and one-off scripts, never published
+book-history/        # gitignored: the version history repo (its own git repo)
+```
+
+## How a book flows through the server
+
+1. `workbook_pull(asset_id)`: loads the book, takes the protected-data snapshot, saves
+   version 1 (`book-history/<asset_id>/book.json`).
+2. Edits through `workbook_*` and `design_*` tools. Each one saves a version (the
+   `_versioned` wrapper in `server.py`). Claude never rewrites the whole JSON.
+3. `design_check(book)`: errors block a push; warnings and the self-check go to the
+   consultant.
+4. `workbook_push(book, target)`: `target` is required, `'copy'` or `'original'`.
+   A copy goes next to the original as '<name> - redesigned' (folder found by walking the
+   asset's path; PAW gives no parent id).
+5. `workbook_history` / `workbook_restore` go back to any stage;
+   `workbook_publish_history` pushes the history to `PAW_BOOK_HISTORY_REMOTE`
+   (auto after every commit if `PAW_BOOK_HISTORY_AUTO_PUBLISH=true`).
+
+## Rules that are code here (don't loosen without the package changing)
+
+- Never edit queries, data, links or ids: `protect.py` hashes every `queryState`, `cube`,
+  `server`, `dimensions`, `members`, `mdx`, `data`, `slotmapping`,
+  `mdvConditionalFormatDefinitions` and `navigationProperty` at pull time
+  (display state `uiState.cellSizeInfo`/`scrollInfo` and `genericProperties` excluded).
+  A change is a `design_check` error. New widgets copied whole from a reference book may
+  bring their own query (that is allowed; changing one is not).
+- `workbook_fix_nav_labels` exists in `paw_workbook.py` but is deliberately not an MCP
+  tool: it edits `navigationProperty`, which the package forbids.
+- Reading order is checked on final positions, excluding buttons, groups and the header
+  area (the rules lay those out).
+
+## Findings (verified against the package's books)
+
+- Text widgets keep their HTML under `content.translationTable.Default`; buttons and
+  shapes keep it as a plain string. `_content_html`/`_set_content_html` handle both.
+- The example books (client-style) are 1280 x 720, positioned in %, with
+  `layoutPositioning: relative`, Fit page on and tab colours. The reference books are
+  1440 x 1440, px, absolute.
+- No reference book contains a Home link group; `apply_header_stack` builds one from a
+  reference button (navigation off, a UI pass), as json-guide §3 says.
+- Verified live on PAaaS (2026-12-02, book `shared/PAW Connector/Test`): the content
+  API returns a book in the same shape as a Ctrl+Q+/ export (same nesting and layout
+  keys, % positions, relative positioning), plus an `@odata.context` key that
+  `workbook_pull` strips, as it is response metadata, not book content. Pull → convert →
+  page settings → header stack → `design_check` (4 errors → 0) → push to a copy worked:
+  the copy in PAW equals the pushed book, the original was untouched, no protected data
+  changed, and restoring the pulled version and pushing it gave a copy identical to the
+  original. Two test copies were left in that folder: "Test - redesigned (MCP check)" and
+  "Test - rollback (MCP check)".
+- Sessions live in memory per server process; `workbook_restore` rebuilds a session from
+  the history (meta.json + the latest pull as the baseline) after a restart.
+- A tool that changes nothing adds no version; a push is always recorded.
+
+## Working conventions
+
+- Keep the design package the source of truth: prompts and instructions are read from it
+  at run time (`design_package.py`), with only `TOOL_FLOW` added on top.
+- Destructive tools carry a `DESTRUCTIVE:` prefix in their docstring (the tool
+  description a client sees). Keep that for any new one.
+- `mcp` is pinned `<2` (v1 FastMCP API). PAWPy is pinned to a tag in `requirements.txt`;
+  bump the tag deliberately.
+- Run tests: `.venv\Scripts\python -m pytest tests -q`.

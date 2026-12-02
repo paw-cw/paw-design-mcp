@@ -1,0 +1,26 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+.venv/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+.pytest_cache/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Book version history (its own git repo, may hold client queries)
+/book-history/
+
+# Local scratch: client exports and one-off scripts, never published
+/local/
