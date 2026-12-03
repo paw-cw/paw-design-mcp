@@ -802,6 +802,29 @@ def design_add_button(book: str, tab: Union[str, int], label: str, role: str = "
 
 @mcp.tool()
 @_versioned
+def design_layout(book: str, tab: Union[str, int], pattern: str,
+                  grids: Optional[List[str]] = None,
+                  titles: Optional[List[Optional[str]]] = None,
+                  selectors: Optional[List[List[str]]] = None,
+                  buttons: Optional[List[List[str]]] = None,
+                  rows: Optional[int] = None, rebuild_titles: bool = True) -> Dict:
+    """ Lay out a tab's grids by a design rules §12 table pattern: 'single',
+    'stacked', 'split' (left 472 / right 872), 'summary-detail' (3 and 12 rows),
+    or 'quad' (four half-width grids, a closest call, not a package pattern).
+    Lists are per block, in reading order: grids (default: the tab's grids),
+    titles (an existing title widget per grid, rebuilt from the reference table
+    title keeping its ID; None = a new title from the grid's own name, if any),
+    selectors (lists of selector ids per block; default: all on the first
+    block) and buttons (lists of button ids, right-aligned on the block's title
+    row). Rules are added where missing; old ones are reported, not removed.
+    The tab must be in px (run design_convert_to_px first). """
+    return design_rules.layout(_wb(book), _get_package(), tab, pattern, grids=grids,
+                               titles=titles, selectors=selectors, buttons=buttons,
+                               rows=rows, rebuild_titles=rebuild_titles)
+
+
+@mcp.tool()
+@_versioned
 def design_layout_title_row(book: str, tab: Union[str, int]) -> Dict:
     """ Lay out the buttons already on a tab's title row by design rules §8. """
     return design_rules.layout_title_row(_wb(book), tab)

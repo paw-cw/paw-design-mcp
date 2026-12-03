@@ -500,6 +500,200 @@ def apply_header_stack(wb: Workbook, package, tab, book_name: str,
     return {"added": added, "ui_passes": ui_passes, "notes": notes}
 
 
+# ---------------------------------------------------------------------------
+# layout patterns (design rules §2, §3, §4, §12)
+# ---------------------------------------------------------------------------
+
+TABLE_TITLE_REF = ("single-table", "model0000019fb1a2c301_00000000")
+CLOSING_RULE_REF = ("single-table", "model0000019f64d07741_00000000")
+PATTERNS = {"single": 1, "stacked": 2, "split": 2, "summary-detail": 2, "quad": 4}
+GRID_H, GRID_MIN_H = 512, 313
+SUMMARY_ROWS, DETAIL_ROWS = 3, 12
+
+
+def grid_height(rows: int) -> int:
+    """Design rules §2: 93 + rows x 40 + 20."""
+    return 93 + rows * 40 + 20
+
+
+def layout(wb: Workbook, package, tab, pattern: str, grids: Optional[List] = None,
+           titles: Optional[List] = None, selectors: Optional[List[List]] = None,
+           buttons: Optional[List[List]] = None, rows: Optional[int] = None,
+           rebuild_titles: bool = True) -> Dict[str, list]:
+    """
+    Lay out a tab's grids by a design rules §12 table pattern:
+    - single: one full-width grid;  - stacked: two full-width grids, one above the other;
+    - split: left 472 · gutter 32 · right 872 (Docked 1352);
+    - summary-detail: summary grid 3 rows, detail grid 12 rows, one selector strip;
+    - quad: four half-width grids in two rows (not a package pattern: a closest call).
+    Per block (in order): its grid, an optional table title widget (moved to the
+    block, rebuilt from the reference table title keeping its ID; or, when none is
+    given, a new one from the grid's own name - never invented), its selectors
+    (default: all selectors of the tab, on the first block) and its buttons
+    (right-aligned on the title row). Spacing follows §3: title, +56 selectors,
+    +56 grid, rule 7 under, next title 25 under the rule. Grids are 512 high
+    (or 'rows' rows) and shrink equally, down to 313, to fit the page; if they
+    still don't fit, the tab needs an overflow tab (§1) and nothing is moved.
+    """
+    pattern = pattern.lower()
+    if pattern not in PATTERNS:
+        raise PawError(f"pattern must be one of {sorted(PATTERNS)}")
+    t = wb._tab(tab)
+    canvas_w, _ = wb.page_size()
+    if canvas_w not in (LAPTOP, DOCKED):
+        raise PawError(f"canvas is {canvas_w:g} wide; run design_convert_to_px first")
+    cw = canvas_w - 2 * MARGIN
+    tops = wb._widgets(t)
+    if any(_unit((w.get("style") or {}).get("left")) == "%" for w in tops):
+        raise PawError("the tab is positioned in %; run design_convert_to_px first")
+
+    def resolve(ref):
+        return wb._locate(ref, tab)[1] if ref is not None else None
+
+    def reading(ws):
+        return sorted(ws, key=lambda w: (round(_style_box(w)[1]), _style_box(w)[0]))
+
+    n = PATTERNS[pattern]
+    grid_nodes = [resolve(g) for g in grids] if grids else \
+        reading([w for w in tops if kind_of(w) == "live:pacubeviewer"])
+    if len(grid_nodes) != n:
+        raise PawError(f"pattern {pattern!r} needs {n} grid(s); the tab has "
+                       f"{len(grid_nodes)} - pass 'grids' to choose")
+    title_nodes = [resolve(x) for x in (titles or [None] * n)]
+    if selectors is None:
+        sel_default = reading([w for w in tops if kind_of(w) == "live:paselector"])
+        selectors = [sel_default] + [[] for _ in range(n - 1)]
+    else:
+        selectors = [[resolve(s) for s in block] for block in selectors]
+    button_nodes = [[resolve(b) for b in block] for block in (buttons or [[] for _ in range(n)])]
+    for name, value in (("titles", title_nodes), ("selectors", selectors), ("buttons", button_nodes)):
+        if len(value) != n:
+            raise PawError(f"'{name}' needs one entry per grid ({n})")
+
+    # rows of blocks: (column x, column width) per block
+    half = (cw - 32) / 2
+    if pattern == "split":
+        rows_of = [[(MARGIN, 472.0), (MARGIN + 472 + 32, cw - 472 - 32)]]
+    elif pattern == "quad":
+        rows_of = [[(MARGIN, half), (MARGIN + half + 32, half)]] * 2
+    else:
+        rows_of = [[(MARGIN, float(cw))]] * n
+    fixed = {"summary-detail": [grid_height(SUMMARY_ROWS), grid_height(DETAIL_ROWS)]}.get(pattern)
+    want = grid_height(rows) if rows else GRID_H
+
+    # names for new table titles come only from the grid's own name (§4)
+    def grid_name(w):
+        nm = _mi(w).get("name")
+        nm = nm.get("translationTable", {}).get("Default") if isinstance(nm, dict) else nm
+        return (nm or "").strip()
+
+    blocks, i = [], 0
+    for r, cols in enumerate(rows_of):
+        row = []
+        for x, width in cols:
+            row.append({"i": i, "x": x, "w": width})
+            i += 1
+        blocks.append(row)
+
+    def plan(height_free: float):
+        """y positions per row; returns (rows, bottom of the last rule)."""
+        y, out = 120.0, []
+        for r, row in enumerate(blocks):
+            has_title = any(title_nodes[b["i"]] is not None or grid_name(grid_nodes[b["i"]])
+                            for b in row)
+            has_sel = any(selectors[b["i"]] for b in row)
+            title_y = y
+            sel_y = title_y + 56 if has_title else title_y
+            grid_y = (sel_y + 56) if has_sel else (title_y + 56 if has_title else y + 16)
+            h = fixed[r] if fixed else height_free
+            rule_y = grid_y + h + 7
+            out.append({"title_y": title_y, "sel_y": sel_y, "grid_y": grid_y, "h": h,
+                        "rule_y": rule_y})
+            y = rule_y + 25
+        return out, out[-1]["rule_y"] + 25
+
+    h = float(want)
+    geometry, bottom = plan(h)
+    while bottom > CANVAS_H and not fixed and h > GRID_MIN_H:
+        h = max(GRID_MIN_H, h - (bottom - CANVAS_H) / len(blocks))
+        geometry, bottom = plan(h)
+    if bottom > CANVAS_H:
+        raise PawError(f"the blocks need {bottom:g}px but the page is {CANVAS_H}; grids are "
+                       f"already at the {GRID_MIN_H} minimum: move a block to an overflow tab (§1)")
+
+    done, notes = [], []
+    if pattern == "quad":
+        notes.append("quad (2 x 2 half-width grids) is not a design package pattern: closest call "
+                     "from §2/§3 spacing and the half-width column rule")
+    if h < want and not fixed:
+        notes.append(f"grids shrunk from {want} to {h:g} to fit the page")
+
+    def put(w, x, y, width=None, height=None):
+        st = w.setdefault("style", {})
+        st["left"], st["top"] = _fmt_px(x), _fmt_px(y)
+        if width is not None:
+            st["width"] = _fmt_px(width)
+        if height is not None:
+            st["height"] = _fmt_px(height)
+
+    for row, geo in zip(blocks, geometry):
+        for b in row:
+            k, x, width = b["i"], b["x"], b["w"]
+            put(grid_nodes[k], x, geo["grid_y"], width, geo["h"])
+            done.append(f"grid {grid_nodes[k]['id']} at {x:g}, {geo['grid_y']:g} · "
+                        f"{width:g} x {geo['h']:g}")
+            title = title_nodes[k]
+            if title is not None:
+                if rebuild_titles and kind_of(title) != "text":
+                    wb.replace_widget(title["id"], package.get_reference_widget(
+                        *TABLE_TITLE_REF, whole_group=False), tab=tab)
+                    title = wb._locate(title["id"], tab)[1]
+                    done.append(f"title {title['id']} rebuilt from the reference table title")
+                put(title, x, geo["title_y"], 400, 48)
+                done.append(f"title {title['id']} at {x:g}, {geo['title_y']:g}")
+            elif grid_name(grid_nodes[k]):
+                r = wb.insert_widget(tab, package.get_reference_widget(
+                    *TABLE_TITLE_REF, whole_group=False), x=x, y=geo["title_y"])
+                wb.set_text(r["id"], grid_name(grid_nodes[k]))
+                done.append(f"new table title {r['id']} {grid_name(grid_nodes[k])!r} (the grid's name)")
+            sx = x
+            for s in selectors[k]:
+                width_s = _style_box(s)[2] if _unit((s.get("style") or {}).get("width")) == "px" \
+                    and _style_box(s)[2] >= 176 else 176
+                put(s, sx, geo["sel_y"], width_s, 40)
+                done.append(f"selector {s['id']} at {sx:g}, {geo['sel_y']:g}")
+                sx += width_s + 16
+            bx = x + width
+            for btn in reversed(button_nodes[k]):
+                bx -= BUTTON_W
+                put(btn, bx, geo["title_y"] + 8, BUTTON_W, BUTTON_H)
+                done.append(f"button {btn['id']} at {bx:g}, {geo['title_y'] + 8:g}")
+                bx -= BUTTON_GAP
+        rule_y = geo["rule_y"]
+        rules = [w for w in wb._widgets(t) if kind_of(w) == "shape"
+                 and abs(_style_box(w)[0]) <= TOL and abs(_style_box(w)[2] - canvas_w) <= TOL
+                 and abs(_style_box(w)[3] - 25) <= TOL]
+        if not any(abs(_style_box(w)[1] - rule_y) <= TOL for w in rules):
+            r = wb.insert_widget(tab, package.get_reference_widget(*CLOSING_RULE_REF,
+                                                                   whole_group=False),
+                                 x=0, y=rule_y)
+            if canvas_w != LAPTOP:
+                rw = wb._locate(r["id"], tab)[1]
+                rw["style"]["width"] = _fmt_px(canvas_w)
+                rmi = _mi(rw)
+                _set_content_html(rmi, _rewrite_svg_width(_content_html(rmi), LAPTOP, canvas_w))
+            done.append(f"rule {r['id']} at y{rule_y:g}")
+    used = {geo["rule_y"] for geo in geometry} | {100.0}
+    for w in wb._widgets(t):
+        _, y, width, hgt = _style_box(w)
+        if kind_of(w) == "shape" and abs(width - canvas_w) <= TOL and abs(hgt - 25) <= TOL \
+                and not any(abs(y - u) <= TOL for u in used):
+            notes.append(f"full-width rule {w['id']} at y{y:g} is not part of the layout: "
+                         "remove it if it is obsolete")
+    wb._log.append(f"layout {pattern} on tab {wb._tab_title(t)!r}")
+    return {"changes": done, "notes": notes}
+
+
 # Design rules §8, from the 'buttons' reference book (Danger tab: the full pattern)
 BUTTON_REFS = {
     "primary": "model000001a0f0110411_0000000",

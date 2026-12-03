@@ -106,7 +106,25 @@ book-history/        # gitignored: the version history repo (its own git repo)
   onSuccess/onFailure/loading/info. A PAW export after picking a target also carried
   `errorMessage` and `info[].assetError` left from before the pick; new links leave them
   out. Verified live (2026-12-03): both link kinds open correctly ('Test1 - button
-  check'). Process buttons: not built yet, need a PAW export of one with parameters.
+  check').
+- Layout patterns (`design_layout`): single, stacked, split, summary-detail (§12) and quad
+  (2 x 2 half-width, a closest call). Per block: grid, table title (rebuilt from the
+  reference, ID kept; or new from the grid's own name, never invented), selectors, buttons;
+  §3 spacing (title, +56 selectors, +56 grid, rule +7, next title +25); grids 512 or
+  `rows`, shrunk equally to 313 to fit. Tests scramble each layout reference book and
+  check it is rebuilt exactly. Live (2026-12-03): the Test1 redesign in 12 tool calls
+  instead of ~45, same boxes as the hand-built one ('Test1 - layout check').
+- Process buttons: deferred by the user (2026-12-03). Known shape from a PAW 3210 export:
+  `runProcessProperty` = `isRunProcessToggled`, `selectedDatabase` (TM1 db),
+  `selectedProcess`, `savedRowsStates` (one entry per parameter: Name, Prompt, Type,
+  Value, defaultValue, PromptUser, `controlType` {id, label} - seen: List
+  (`ControlDetailListInput`), Boolean, Calendar, Member list (`ML_*` fields), Set list
+  (`SL_*` fields, set in `selectedMember`)), `refreshChecked`, upload settings
+  (`uploadType`/`uploadRoot`/`uploadPath`), `secondClickSelected`, and toast messages
+  `onSuccess`/`onWarning`/`onFailure`/`onQuitProcess`/`onShowProcessRunning`.
+  Plan when resumed: read parameters from TM1 through PAW's TM1 route; first fixed values,
+  text, List, Boolean, Calendar. Open question: the default `controlType` id of an
+  unchanged (text) parameter.
 - Some widgets nest inner nodes under their own `items` (a selector's `tm1mdvSyncTile`),
   not only groups. `_descendants` walks all of them, so copies get fresh inner ids too.
 - First real restyle (Test1, 2026-12-02): 4 grids in 2 rows of 2 (no package pattern
