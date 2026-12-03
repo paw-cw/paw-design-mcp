@@ -40,7 +40,9 @@ from paw_mcp import design_rules
 from paw_mcp.connection import load_paw_connection
 from paw_mcp.design_package import TOOL_FLOW, DesignPackage, describe
 from paw_mcp.history import BookHistory, history_key
-from paw_mcp.paw_workbook import PawError, Workbook, roundtrip_check
+from paw_mcp.paw_workbook import (
+    PawError, Workbook, navigation_to_book, navigation_to_tab, roundtrip_check,
+)
 
 INSTRUCTIONS = """\
 Tools for IBM Planning Analytics Workspace (PAW): users, groups, content assets, and
@@ -754,6 +756,55 @@ def workbook_replace_with_reference(book: str, ref: Union[str, int], reference: 
     Data widgets (grids, selectors, charts) can't be rebuilt this way. """
     node = _get_package().get_reference_widget(reference, reference_ref, whole_group=False)
     return _wb(book).replace_widget(ref, node, tab=tab)
+
+
+def _book_link(book_id: str, tab: Optional[Union[str, int]], pass_context: bool) -> Dict:
+    """ A link to a tab of another PAW book: name, path and tab ids read from PAW. """
+    paw = _get_paw()
+    asset = paw.assets.get_asset(book_id)
+    target = Workbook({k: v for k, v in paw.assets.get_asset_content(book_id).items()
+                       if not k.startswith("@odata.")})
+    t = target._tab(tab if tab is not None else 0)
+    return navigation_to_book(book_id, asset.name, asset.path, t["id"],
+                              target._tab_title(t), pass_context=pass_context)
+
+
+@mcp.tool()
+@_versioned
+def design_add_button(book: str, tab: Union[str, int], label: str, role: str = "tertiary",
+                      open_tab: Optional[Union[str, int]] = None,
+                      open_book_id: Optional[str] = None,
+                      open_book_tab: Optional[Union[str, int]] = None,
+                      pass_context: bool = True,
+                      x: Optional[float] = None, y: Optional[float] = None) -> Dict:
+    """ Add a design rules §8 button from the Buttons book: role 'primary',
+    'tertiary' or 'danger' (with its trash-can icon and divider).
+    - Link (optional, one of): open_tab = a tab of this book; open_book_id =
+      another PAW book (asset id), opening open_book_tab (default its first
+      tab), passing the current members if pass_context.
+    - Placement: without x/y the button goes on the title row and the row is
+      laid out by §8 (tertiaries first, primary last, right-aligned, danger
+      first); with x/y it is placed there (e.g. a per-grid button).
+    The package prefers the PAW application panel for navigation and has no
+    Next/Back buttons: add navigation buttons only when the consultant asks. """
+    if open_tab is not None and open_book_id:
+        raise PawError("give open_tab or open_book_id, not both")
+    wb = _wb(book)
+    navigation = None
+    if open_tab is not None:
+        t = wb._tab(open_tab)
+        navigation = navigation_to_tab(t["id"], wb._tab_title(t))
+    elif open_book_id:
+        navigation = _book_link(open_book_id, open_book_tab, pass_context)
+    return design_rules.add_button(wb, _get_package(), tab, label, role=role,
+                                   navigation=navigation, x=x, y=y)
+
+
+@mcp.tool()
+@_versioned
+def design_layout_title_row(book: str, tab: Union[str, int]) -> Dict:
+    """ Lay out the buttons already on a tab's title row by design rules §8. """
+    return design_rules.layout_title_row(_wb(book), tab)
 
 
 @mcp.tool()

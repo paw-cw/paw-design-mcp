@@ -98,6 +98,15 @@ book-history/        # gitignored: the version history repo (its own git repo)
   mappings empty): a tab's selector state is `sync.values["sheet_<tabId>"]`, copied for a
   same-book copy. Verified live (2026-12-03): PAW stored and opened a book with a copied
   and an empty tab ('Test1 - tabs check').
+- Buttons (`design_add_button`, `design_layout_title_row`): primary/tertiary/danger
+  from the Buttons book's Danger tab, laid out by §8 on the title row (danger with its
+  trash-can icon drawn under it and the 2 x 32 divider). Links in the shape PAW 3210
+  writes: `tabThisbook` (`thisBookTab` label/value) and `tabOtherBook` (bookId, tabId,
+  tabName, bookName, path, passContext, refreshTarget; read from PAW by asset id), plus
+  onSuccess/onFailure/loading/info. A PAW export after picking a target also carried
+  `errorMessage` and `info[].assetError` left from before the pick; new links leave them
+  out. Verified live (2026-12-03): both link kinds open correctly ('Test1 - button
+  check'). Process buttons: not built yet, need a PAW export of one with parameters.
 - Some widgets nest inner nodes under their own `items` (a selector's `tm1mdvSyncTile`),
   not only groups. `_descendants` walks all of them, so copies get fresh inner ids too.
 - First real restyle (Test1, 2026-12-02): 4 grids in 2 rows of 2 (no package pattern

@@ -500,6 +500,130 @@ def apply_header_stack(wb: Workbook, package, tab, book_name: str,
     return {"added": added, "ui_passes": ui_passes, "notes": notes}
 
 
+# Design rules §8, from the 'buttons' reference book (Danger tab: the full pattern)
+BUTTON_REFS = {
+    "primary": "model000001a0f0110411_0000000",
+    "tertiary": "model000001a0f0110409_0000000",
+    "danger": "model000001a0f0110406_0000000",
+}
+DANGER_ICON_REF = "model000001a0f0110407_0000000"   # trash-can 16, under the button
+DANGER_DIVIDER_REF = "model000001a0f0110408_0000000"  # 2 x 32, centred in the gap
+TITLE_ROW_TOP, BUTTON_W, BUTTON_H, BUTTON_GAP, DANGER_GAP = 28, 160, 32, 16, 32
+
+
+def _button_role(w: dict) -> Optional[str]:
+    mi = _mi(w)
+    if kind_of(w) != "actionButton":
+        return None
+    if mi.get("fillColor") == "color9":
+        return "primary"
+    if mi.get("fillColor") == "color1" and mi.get("borderColor") == "color9":
+        return "tertiary"
+    markup = _content_html(mi).lower()
+    if mi.get("fillColor") == "transparent" and ("#da1e28" in markup or "rgb(218, 30, 40)" in markup):
+        return "danger"  # Red 60 label
+    return "other"
+
+
+def _on_title_row(w: dict) -> bool:
+    _, y, _, h = _style_box(w)
+    return abs(y - TITLE_ROW_TOP) <= TOL and abs(h - BUTTON_H) <= TOL
+
+
+def layout_title_row(wb: Workbook, tab) -> Dict[str, list]:
+    """
+    Design rules §8 placement of the buttons on a tab's title row (top 28):
+    160 x 32, 16 apart, tertiaries first, primary last, right edge at 1408
+    (Docked 1888); danger first, 32 before the group, its trash-can icon at
+    button right - 32 and a 2 x 32 divider centred in the gap. Existing
+    order within each role is kept.
+    """
+    t = wb._tab(tab)
+    canvas_w, _ = wb.page_size()
+    row = [w for w in wb._widgets(t) if _on_title_row(w) and kind_of(w) == "actionButton"]
+    icons = [w for w in wb._widgets(t) if kind_of(w) == "shape" and _style_box(w)[2:] == (16, 16)
+             and abs(_style_box(w)[1] - (TITLE_ROW_TOP + 8)) <= TOL]
+    dividers = [w for w in wb._widgets(t) if kind_of(w) == "shape" and _style_box(w)[2:] == (2, 32)
+                and abs(_style_box(w)[1] - TITLE_ROW_TOP) <= TOL]
+    row.sort(key=lambda w: _style_box(w)[0])
+    order = {"other": 0, "tertiary": 1, "primary": 2}
+    group = sorted((w for w in row if _button_role(w) != "danger"),
+                   key=lambda w: order.get(_button_role(w), 0))
+    danger = [w for w in row if _button_role(w) == "danger"]
+    notes, placed = [], []
+    if len(group) > 3:
+        notes.append(f"{len(group)} buttons in the group; §8 allows 3 - use a scope selector "
+                     "plus one action")
+    if len(danger) > 1:
+        notes.append("more than one danger button on the title row")
+    x = canvas_w - MARGIN
+    for w in reversed(group):
+        x -= BUTTON_W
+        w["style"].update({"left": _fmt_px(x), "top": _fmt_px(TITLE_ROW_TOP),
+                           "width": _fmt_px(BUTTON_W), "height": _fmt_px(BUTTON_H)})
+        placed.append(f"{_button_role(w)} {w['id']} at x{x:g}")
+        x -= BUTTON_GAP
+    group_left = x + BUTTON_GAP
+    for w in danger[:1]:
+        dx = group_left - DANGER_GAP - BUTTON_W
+        w["style"].update({"left": _fmt_px(dx), "top": _fmt_px(TITLE_ROW_TOP),
+                           "width": _fmt_px(BUTTON_W), "height": _fmt_px(BUTTON_H)})
+        placed.append(f"danger {w['id']} at x{dx:g}")
+        if icons:
+            icons[0]["style"].update({"left": _fmt_px(dx + BUTTON_W - 32),
+                                      "top": _fmt_px(TITLE_ROW_TOP + 8)})
+        if dividers:
+            dividers[0]["style"].update({"left": _fmt_px(group_left - DANGER_GAP / 2 - 1),
+                                         "top": _fmt_px(TITLE_ROW_TOP)})
+    wb._log.append(f"title row laid out ({len(placed)} buttons)")
+    return {"placed": placed, "notes": notes}
+
+
+def add_button(wb: Workbook, package, tab, label: str, role: str = "tertiary",
+               navigation: Optional[dict] = None, x: Optional[float] = None,
+               y: Optional[float] = None) -> Dict[str, list]:
+    """
+    A design rules §8 button built from the 'buttons' reference book, with
+    an optional link (paw_workbook.navigation_to_tab / navigation_to_book).
+    Without x/y it goes on the title row and the row is laid out again;
+    with x/y it is placed there (e.g. a per-grid button). A danger button
+    brings its trash-can icon, and its divider on the title row.
+    """
+    role = role.lower()
+    if role not in BUTTON_REFS:
+        raise PawError(f"role must be one of {sorted(BUTTON_REFS)}")
+    on_row = x is None and y is None
+    # on the title row a new button starts at the far right, so the layout puts it
+    # last within its role (existing buttons keep their order)
+    canvas_w, _ = wb.page_size()
+    bx, by = (canvas_w, float(TITLE_ROW_TOP)) if on_row else (float(x or 0), float(y or 0))
+    r = wb.insert_widget(tab, package.get_reference_widget("buttons", BUTTON_REFS[role],
+                                                           whole_group=False), x=bx, y=by)
+    w = wb._locate(r["id"], tab)[1]
+    w["style"].update({"width": _fmt_px(BUTTON_W), "height": _fmt_px(BUTTON_H)})
+    wb.set_text(r["id"], label)
+    mi = _mi(w)
+    mi["navigationProperty"] = navigation or False
+    mi["runProcessProperty"] = False
+    added = [f"{role} button {r['id']} {label!r}"]
+    if role == "danger":
+        icon = wb.insert_widget(tab, package.get_reference_widget("buttons", DANGER_ICON_REF,
+                                                                  whole_group=False),
+                                x=bx + BUTTON_W - 32, y=by + 8)
+        added.append(f"trash-can icon {icon['id']}")
+        # the icon sits under the transparent button (json-guide §5): draw it first
+        items = wb._parent_items(wb._tab(tab), w)
+        icon_node = wb._locate(icon["id"], tab)[1]
+        items.remove(icon_node)
+        items.insert(items.index(w), icon_node)
+        if on_row:
+            div = wb.insert_widget(tab, package.get_reference_widget(
+                "buttons", DANGER_DIVIDER_REF, whole_group=False), x=0, y=TITLE_ROW_TOP)
+            added.append(f"divider {div['id']}")
+    layout = layout_title_row(wb, tab) if on_row else {"placed": [], "notes": []}
+    return {"added": added, "placed": layout["placed"], "notes": layout["notes"]}
+
+
 def _first_button_id(package) -> str:
     for line in package.reference_summary("buttons").splitlines():
         parts = line.split()

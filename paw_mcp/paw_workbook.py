@@ -304,6 +304,33 @@ def _make_button_content(widget_id: str, text: str, font_size: int,
     )
 
 
+def _navigation(immediately: dict) -> dict:
+    """A button link in the shape current PAW writes (seen in a PAW 3210 export)."""
+    return {
+        "navigationEnabled": True,
+        "navigationMode": "immediately",
+        "immediately": immediately,
+        "onSuccess": {"type": "", "content": {}},
+        "onFailure": {"type": "", "content": {}},
+        "loading": False,
+        "info": [],
+    }
+
+
+def navigation_to_tab(tab_id: str, tab_title: str) -> dict:
+    """Link that opens a tab of the same book."""
+    return _navigation({"type": "tabThisbook",
+                        "content": {"thisBookTab": {"label": tab_title, "value": tab_id}}})
+
+
+def navigation_to_book(book_id: str, book_name: str, path: str, tab_id: str, tab_name: str,
+                       pass_context: bool = True, refresh_target: bool = True) -> dict:
+    """Link that opens a tab of another book (PAW asset id + its path)."""
+    return _navigation({"type": "tabOtherBook", "content": {
+        "bookId": book_id, "tabId": tab_id, "tabName": tab_name, "bookName": book_name,
+        "path": path, "passContext": bool(pass_context), "refreshTarget": bool(refresh_target)}})
+
+
 def _reid_content(content: str, new_id: str) -> str:
     """Rewrite embedded DOM ids after a clone so they stay unique."""
     if not content:
@@ -877,14 +904,7 @@ class Workbook:
         nav_prop: Any = False
         if nav is not None:
             target = self._tab(nav)
-            nav_prop = {
-                "navigationEnabled": True,
-                "navigationMode": "immediately",
-                "immediately": {"type": "tabThisbook", "content": {"thisBookTab": {
-                    "label": target.get("title", {}).get("translationTable", {})
-                                   .get("Default", ""),
-                    "value": target.get("id")}}},
-            }
+            nav_prop = navigation_to_tab(target.get("id"), self._tab_title(target))
 
         proc_prop: Any = False
         if run_process:
