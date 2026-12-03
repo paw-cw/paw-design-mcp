@@ -294,6 +294,32 @@ def change_width(wb: Workbook, target: str) -> Dict[str, list]:
             "note": [f"canvas {cur_w:g} -> {new_canvas}"]}
 
 
+def fit_rules(wb: Workbook) -> List[str]:
+    """
+    Every full-width rule (a shape at x0, 25 high, wider than half the canvas)
+    spans the canvas, with its SVG viewBox and line rewritten to the box
+    (json-guide §6: the viewBox matches the box), so it never stretches.
+    """
+    canvas_w, _ = wb.page_size()
+    done = []
+    for t in wb._tabs():
+        for w in wb._widgets(t):
+            x, y, width, h = _style_box(w)
+            if kind_of(w) != "shape" or abs(x) > TOL or abs(h - 25) > TOL or width < canvas_w / 2:
+                continue
+            mi = _mi(w)
+            svg = _content_html(mi)
+            m = re.search(r'viewBox="\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s', svg)
+            vb_w = float(m.group(1)) if m else width
+            if abs(width - canvas_w) <= TOL and abs(vb_w - canvas_w) <= TOL:
+                continue
+            w["style"]["width"] = _fmt_px(canvas_w)
+            _set_content_html(mi, _rewrite_svg_width(svg, vb_w, canvas_w))
+            done.append(f"{w['id']}: rule at y{y:g} {width:g} (viewBox {vb_w:g}) -> {canvas_w:g}")
+    wb._log.extend(f"rules: {d}" for d in done)
+    return done
+
+
 def restyle_selectors(wb: Workbook, tab=None) -> List[str]:
     """
     Design rules §4: selectors use the default style - remove any custom fill
@@ -312,6 +338,8 @@ def restyle_selectors(wb: Workbook, tab=None) -> List[str]:
                 if key in mi:
                     done.append(f"{w['id']}: removed {key} {mi.pop(key)!r}")
             st = w.get("style") or {}
+            if "opacity" in st:
+                done.append(f"{w['id']}: removed opacity {st.pop('opacity')!r}")
             if group is None and _unit(st.get("height")) == "px":
                 for key in ("height", "min-height", "max-height"):
                     if key in st and st[key] != "40px":
@@ -356,6 +384,8 @@ def restyle_grids(wb: Workbook, package, tab=None, reference: str = "single-tabl
             if kind_of(w) != "live:pacubeviewer":
                 continue
             mi = _mi(w)
+            if "opacity" in (w.get("style") or {}):
+                done.append(f"{w['id']}: removed opacity {w['style'].pop('opacity')!r}")
             if "borderColor" in mi:
                 done.append(f"{w['id']}: removed border {mi.pop('borderColor')!r}")
             if mi.get("fillColor") != ref_mi.get("fillColor", "color1"):

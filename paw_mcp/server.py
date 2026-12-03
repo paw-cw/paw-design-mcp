@@ -905,6 +905,15 @@ def design_fix_palette(book: str) -> Dict:
 
 @mcp.tool()
 @_versioned
+def design_fit_rules(book: str) -> Dict:
+    """ Make every full-width rule span the canvas, with its SVG viewBox and
+    line rewritten to match (json-guide §6), e.g. after copying a 1440-wide
+    reference rule into a 1920 book. """
+    return {"changes": design_rules.fit_rules(_wb(book))}
+
+
+@mcp.tool()
+@_versioned
 def design_restyle_selectors(book: str, tab: Optional[Union[str, int]] = None) -> Dict:
     """ Selectors to the default style: custom fill/border removed, 40 high,
     dropdown not list (design rules §4). Positions are not changed. """

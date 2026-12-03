@@ -66,6 +66,19 @@ def test_full_width_rule_follows_the_canvas(package):
 
 
 @needs_package
+def test_fit_rules_rewrites_a_stretched_rule(package):
+    wb = Workbook(json.loads(json.dumps(package.reference("single-table"))))
+    wb.doc["layout"]["pageSize"]["width"] = 1920
+    rule = next(w for w in wb._widgets(wb._tab(0)) if _px(w["style"]["top"]) == 751)
+    rule["style"]["width"] = "1920px"  # stretched by hand, viewBox still 1440
+    assert any("viewBox" in w for w in R.check(wb)["warnings"])
+    assert R.fit_rules(wb)
+    assert 'viewBox="0 0 1920 25"' in rule["features"]["Models_internal"]["content"]
+    assert not [w for w in R.check(wb)["warnings"] if "viewBox" in w and rule["id"] in w]
+    assert R.fit_rules(wb) == [] or all(rule["id"] not in c for c in R.fit_rules(wb))
+
+
+@needs_package
 def test_change_width_refuses_percent_books(cogs):
     with pytest.raises(Exception, match="convert_to_px"):
         R.change_width(cogs, "docked")
