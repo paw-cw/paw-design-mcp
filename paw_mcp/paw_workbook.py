@@ -1041,14 +1041,103 @@ class Workbook:
         self._log.append(f"delete {w['id']}")
         return {"id": w["id"], "deleted": True}
 
+    # -- tabs --------------------------------------------------------------
+
+    def add_tab(self, title: str, copy_from: Any = None, source_doc: Optional[dict] = None,
+                after: Any = None) -> dict:
+        """
+        Add a tab, as json-guide §3 describes for overflow tabs: a copy of an
+        existing tab ('copy_from', a tab of this book or of 'source_doc', e.g.
+        a reference book) with fresh IDs for the tab, its page, its template
+        indicator and every widget, or an empty tab when copy_from is None.
+        Copied widgets keep their queries whole. A copy of a tab of this book
+        also gets a copy of that tab's selector state (sync.values 'sheet_<id>'),
+        so its grids open on the same members. Placed after 'after' (default:
+        after the copied tab, else last).
+        """
+        title = (title or "").strip()
+        if not title:
+            raise PawError("a tab needs a title")
+        if any(self._tab_title(t).lower() == title.lower() for t in self._tabs()):
+            raise PawError(f"a tab called {title!r} already exists")
+        tabs = self._tabs()
+        if not tabs:
+            raise PawError("the book has no tab to take the tab structure from")
+
+        same_book = source_doc is None
+        src_book = self if same_book else Workbook(copy.deepcopy(source_doc))
+        if copy_from is not None:
+            src = src_book._tab(copy_from)
+            new = copy.deepcopy(src)
+        else:
+            src = None
+            new = copy.deepcopy(tabs[0])
+            self._page(new)["items"] = [w for w in self._page(new).get("items", [])
+                                        if w.get("type") == "templateIndicator"]
+
+        old_tab_id = new.get("id")
+        new_tab_id = self.mint_unique_id()
+        new["id"] = new_tab_id
+        for key in ("from", "clones"):
+            new.pop(key, None)
+        tt = new.setdefault("title", {}).setdefault("translationTable", {})
+        for lang in list(tt) or ["Default"]:
+            tt[lang] = title
+        for child in new.get("items", []):
+            if child.get("type") == "genericPage":
+                child["id"] = self.mint_unique_id()
+                for w in child.get("items", []):
+                    if w.get("type") == "templateIndicator":
+                        w["id"] = self.mint_unique_id()
+                    else:
+                        self._remint(w)
+
+        layout_items = self.doc["layout"]["items"]
+        anchor = self._tab(after) if after is not None else (src if same_book and src is not None else None)
+        pos = layout_items.index(anchor) + 1 if anchor is not None else len(layout_items)
+        layout_items.insert(pos, new)
+
+        for hex6 in sorted(set(re.findall(r"customColor([0-9A-Fa-f]{6})", json.dumps(new)))):
+            if not any(c.lstrip("#") == hex6 for c in self._palette()):
+                self._palette().append("#" + hex6)
+
+        sync_copied = False
+        values = (self.doc.get("sync") or {}).get("values")
+        if same_book and src is not None and isinstance(values, dict) \
+                and f"sheet_{old_tab_id}" in values:
+            values[f"sheet_{new_tab_id}"] = copy.deepcopy(values[f"sheet_{old_tab_id}"])
+            sync_copied = True
+        notes = []
+        sync = self.doc.get("sync") or {}
+        has_live = any(is_live(w) for w, _g in self._iter_widgets(new))
+        if has_live and (sync.get("groups") or sync.get("mappings")):
+            notes.append("the book uses sync groups/mappings; the copied selectors and grids "
+                         "are not added to them - check filtering on the new tab in PAW")
+        if has_live and not same_book:
+            notes.append("data widgets copied from another book keep that book's queries: "
+                         "connect them in PAW (UI pass)")
+        self._log.append(f"add tab {title!r} ({new_tab_id})"
+                         + (f" copied from {old_tab_id}" if src is not None else " (empty)"))
+        return {"id": new_tab_id, "index": self._tab_index(new), "title": title,
+                "copied_from": old_tab_id if src is not None else None,
+                "widgets": len(self._widgets(new)), "sync_copied": sync_copied,
+                "notes": notes}
+
+    @staticmethod
+    def _tab_title(tab: dict) -> str:
+        return (tab.get("title") or {}).get("translationTable", {}).get("Default", "")
+
     # -- ids ---------------------------------------------------------------
 
     @staticmethod
     def _descendants(node: dict) -> List[dict]:
+        """Every node nested under 'items': a group's children, and the inner
+        nodes some widgets carry (a selector's sync tile, for one)."""
         out = []
-        for c in node.get("items", []) if node.get("type") == "group" else []:
-            out.append(c)
-            out.extend(Workbook._descendants(c))
+        for c in node.get("items", []) or []:
+            if isinstance(c, dict):
+                out.append(c)
+                out.extend(Workbook._descendants(c))
         return out
 
     def _all_ids(self) -> set:

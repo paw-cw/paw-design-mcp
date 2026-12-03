@@ -92,6 +92,14 @@ book-history/        # gitignored: the version history repo (its own git repo)
 - Grid styling (header colours, row height, `genericProperties`, `uiState`) was not in the
   book JSON of the PAaaS books or the reference grid: it lives in the encoded query, so
   `restyle_grids` only sets fill/border and lists the rest as UI passes.
+- Tabs (`Workbook.add_tab`, tool `workbook_add_tab`): a copy of a tab of the book or a
+  reference book, or an empty tab, with fresh ids for the tab, page, template indicator and
+  every widget. Sync in the package's books is per tab (`sync.scope: "sheet"`, groups and
+  mappings empty): a tab's selector state is `sync.values["sheet_<tabId>"]`, copied for a
+  same-book copy. Verified live (2026-12-03): PAW stored and opened a book with a copied
+  and an empty tab ('Test1 - tabs check').
+- Some widgets nest inner nodes under their own `items` (a selector's `tm1mdvSyncTile`),
+  not only groups. `_descendants` walks all of them, so copies get fresh inner ids too.
 - First real restyle (Test1, 2026-12-02): 4 grids in 2 rows of 2 (no package pattern
   fits; closest call: half-width 672 grids, table titles, per-grid tertiary buttons on the
   title row). Pushed to the copy 'Test1 - redesigned'; the original is unchanged.

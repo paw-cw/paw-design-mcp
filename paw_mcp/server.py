@@ -758,6 +758,26 @@ def workbook_replace_with_reference(book: str, ref: Union[str, int], reference: 
 
 @mcp.tool()
 @_versioned
+def workbook_add_tab(book: str, title: str, copy_from: Optional[Union[str, int]] = None,
+                     reference: Optional[str] = None,
+                     after: Optional[Union[str, int]] = None) -> Dict:
+    """ Add a tab (sheet) to the book, with fresh IDs throughout:
+    - copy_from only: a copy of that tab of this book, including its selector
+      state, so its grids open on the same members;
+    - reference + copy_from: a copy of a tab of a reference book (its data
+      widgets keep the reference queries: connect them in PAW, a UI pass);
+    - neither: an empty tab.
+    Placed after 'after' (index or title), else after the copied tab, else
+    last. The design package keeps a book's tab structure: add a tab only when
+    the consultant asks, or for overflow (named '<tab name> <what moved>'). """
+    package_doc = _get_package().reference(reference) if reference else None
+    if reference and copy_from is None:
+        raise PawError("give copy_from (a tab index or title of the reference book)")
+    return _wb(book).add_tab(title, copy_from=copy_from, source_doc=package_doc, after=after)
+
+
+@mcp.tool()
+@_versioned
 def workbook_clone_widget(book: str, ref: Union[str, int], tab: Optional[Union[str, int]] = None,
                            dx: float = 20, dy: float = 20, force: bool = False,
                            from_tab: Optional[Union[str, int]] = None) -> Dict:
