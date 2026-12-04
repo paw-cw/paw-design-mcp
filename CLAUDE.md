@@ -36,6 +36,8 @@ paw_mcp/
                      # the book's own logo); Workbook.replace_widget rebuilds a widget
                      # from a reference component keeping its ID, box, text and actions
   history.py         # book versions in a local git repo; optional GitHub remote
+  preview.py         # workbook_preview: a wireframe PNG of a tab (Pillow), saved to
+                     # local/previews; grids, selectors, cells, charts as placeholders
 tests/               # pytest; package tests skip without PAW_DESIGN_DIR
 local/               # gitignored: client exports and one-off scripts, never published
 book-history/        # gitignored: the version history repo (its own git repo)
@@ -124,6 +126,11 @@ book-history/        # gitignored: the version history repo (its own git repo)
   session: existing links stay protected), `workbook_add_tab(first=True)`, and
   `workbook_push(target='original', original_id=...)` for a local book pushed before.
   Some icon entries in PAW-icons.md carry a usage line before the SVG.
+- Preview (`workbook_preview`, 2026-12-04): draws a tab from the session JSON, so a design
+  can be agreed before a push. Icons in the books use `viewBox="0 0 32 32"` (Carbon) and
+  boxes of 16-20 px; the preview draws any shape of 40 px or less with a path as an icon
+  ring. Checked on every reference tab, Headcount Planning and a pulled % book. The tool
+  needs `structured_output=False`, or FastMCP v1 fails to serialize the image.
 - Process buttons: deferred by the user (2026-12-03). Known shape from a PAW 3210 export:
   `runProcessProperty` = `isRunProcessToggled`, `selectedDatabase` (TM1 db),
   `selectedProcess`, `savedRowsStates` (one entry per parameter: Name, Prompt, Type,

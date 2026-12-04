@@ -31,13 +31,14 @@ import atexit
 import functools
 import inspect
 import json
+import os
 from typing import Dict, List, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from PAWPy.Services.PAWService import PAWService
 
 from paw_mcp import design_rules
-from paw_mcp.connection import load_paw_connection
+from paw_mcp.connection import REPO_ROOT, load_paw_connection
 from paw_mcp.design_package import TOOL_FLOW, DesignPackage, describe
 from paw_mcp.history import BookHistory, history_key
 from paw_mcp.paw_workbook import (
@@ -622,6 +623,29 @@ def workbook_validate(book: str, new_only: bool = False) -> List[Dict]:
     unlisted colours). new_only=True shows only issues this session added.
     For the design package's checks, use design_check(). """
     return _wb(book).validate(new_only=new_only)
+
+
+@mcp.tool(structured_output=False)  # returns an image, not JSON
+def workbook_preview(book: str, tab: Union[str, int] = 0, scale: float = 0.6,
+                     save_to: Optional[str] = None) -> List:
+    """ A wireframe image of one tab as it stands in the session, before anything
+    is pushed to PAW: real positions and sizes, fills, text, button roles and
+    images; grids, selectors, single cells and charts are drawn as labelled
+    placeholders (PAW draws their data). Use it to agree a design with the
+    consultant, then build and push. 'scale' 0.6 shows a 1440 canvas 864 wide.
+    The PNG is also saved (to 'save_to', or local/previews/). """
+    from mcp.server.fastmcp import Image as McpImage
+    from paw_mcp.preview import render_png
+    wb = _wb(book)
+    png = render_png(wb, tab, scale)
+    path = save_to or os.path.join(REPO_ROOT, "local", "previews",
+                                   f"{history_key(book)}-{wb._tab_title(wb._tab(tab))}.png"
+                                   .replace(" ", "_"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(png)
+    return [McpImage(data=png, format="png"), f"Preview of tab {wb._tab_title(wb._tab(tab))!r}, "
+                                              f"saved to {path}"]
 
 
 @mcp.tool()
