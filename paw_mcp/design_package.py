@@ -92,7 +92,9 @@ class DesignPackage:
         json-guide §6 says: viewBox 0 0 16 16, every element without a fill
         given the ink colour. Scale the widget box, not the path.
         """
-        m = re.search(rf"^### {re.escape(name)}\s*\n```svg\s*\n(.*?)```", self.text("icons"), re.M | re.S)
+        # some entries carry a usage line ('Charts: In PAW') between the heading and the SVG
+        m = re.search(rf"^### {re.escape(name)}\s*\n(?:[^`\n#][^\n]*\n)*?```svg\s*\n(.*?)```",
+                      self.text("icons"), re.M | re.S)
         if not m:
             raise PawError(f"icon {name!r} is not in PAW-icons.md; use one of {self.icon_names()}")
         body = m.group(1).strip()

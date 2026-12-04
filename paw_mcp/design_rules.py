@@ -848,6 +848,165 @@ def add_button(wb: Workbook, package, tab, label: str, role: str = "tertiary",
     return {"added": added, "placed": layout["placed"], "notes": layout["notes"]}
 
 
+# ---------------------------------------------------------------------------
+# components for new pages (design rules §5, §9, §11, §12 From scratch)
+# ---------------------------------------------------------------------------
+
+# KPI card in the Charts book, tab 'KPI': tile at 32, 280; pieces at their offsets
+KPI_REF = {
+    "tile": ("model000001a0f00d0001_00000000", 0, 0),
+    "value": ("model000001a0c4489ec6_00000000", 20, 30),
+    "arrow": ("model000001a0f00d03011_000000", 20, 70),
+    "delta": ("model000001a0f00d03012_000000", 72, 68),
+    "label": ("model000001a0c45b5883_00000000", 15, 2),
+}
+KPI_W, KPI_H, KPI_PITCH = 232, 120, 264
+BAND_SHAPE_REF = ("single-table", "model0000019f606762fc_00000000")  # Gray 10 tile
+BAND_TEXT_REF = ("admin-console", "trickadmin0009")                   # 16px Gray 100 text
+STATUS_ICON_REF = ("admin-console", "trickadmin0015")
+STATUS_TEXT_REF = ("admin-console", "trickadmin0016")
+
+
+def add_kpi_card(wb: Workbook, package, tab, x: float, y: float, label: str) -> Dict[str, list]:
+    """
+    A KPI card copied from the Charts book (design rules §11): Gray 10 tile,
+    label (12px, UPPERCASE), value, arrow and delta cells at their fixed spots.
+    The cells keep the reference query as a placeholder: the value cell is named
+    'Connect data: <label>' (a UI pass).
+    """
+    added, ids = [], {}
+    for part, (ref, dx, dy) in KPI_REF.items():
+        r = wb.insert_widget(tab, package.get_reference_widget("charts", ref, whole_group=False),
+                             x=x + dx, y=y + dy)
+        ids[part] = r["id"]
+    wb.set_text(ids["label"], label.upper())
+    wb.set_name(ids["value"], f"Connect data: {label}")
+    wb.set_name(ids["arrow"], f"Connect data: {label} trend icon")
+    wb.set_name(ids["delta"], f"Connect data: {label} trend")
+    added.append(f"KPI card {label!r} at {x:g}, {y:g}: tile {ids['tile']}, value {ids['value']}")
+    return {"added": added, "ids": ids,
+            "ui_passes": [f"KPI card {label!r}: connect the value, arrow and delta cells"]}
+
+
+def add_intro_band(wb: Workbook, package, tab, y: float, text: str, lines: int = 2) -> Dict[str, list]:
+    """
+    Design rules §12 Text page intro band, used for user instructions: CW wide,
+    Gray 10, an 'information' icon 20 Blue 60, 16px text. Height = lines x 24 + 24
+    (§5), at least 96.
+    """
+    canvas_w, _ = wb.page_size()
+    cw = canvas_w - 2 * MARGIN
+    text_h = lines * 24 + 24
+    band_h = max(96, text_h + 24)
+    r = wb.insert_widget(tab, package.get_reference_widget(*BAND_SHAPE_REF, whole_group=False),
+                         x=MARGIN, y=y)
+    band = wb._locate(r["id"], tab)[1]
+    band["style"].update({"width": _fmt_px(cw), "height": _fmt_px(band_h)})
+    mi = _mi(band)
+    svg = _content_html(mi)
+    svg = re.sub(r'viewBox="[^"]*"', f'viewBox="0 0 {cw:g} {band_h:g}"', svg)
+    svg = re.sub(r'd="M[^"]*"', f'd="M0.5 0.5h{cw - 1:g}v{band_h - 1:g}H0.5z"', svg, count=1)
+    _set_content_html(mi, svg)
+    wb.set_name(r["id"], "Instructions band")
+    text_y = y + (band_h - text_h) / 2
+    icon = wb.add_shape(tab, "icon", MARGIN + 16, text_y + 14, 20, 20,
+                        svg=package.icon_svg("information", ink="#0f62fe"))
+    t = wb.insert_widget(tab, package.get_reference_widget(*BAND_TEXT_REF, whole_group=False),
+                         x=MARGIN + 16 + 20 + 8 - 12, y=text_y)
+    tw = wb._locate(t["id"], tab)[1]
+    tw["style"].update({"width": _fmt_px(cw - 48), "height": _fmt_px(text_h)})
+    wb.set_text(t["id"], text)
+    wb.set_name(t["id"], "Instructions")
+    return {"added": [f"instructions band {r['id']} at y{y:g} ({band_h:g} high)",
+                      f"information icon {icon['id']}", f"instructions text {t['id']}"],
+            "bottom": y + band_h, "text_id": t["id"]}
+
+
+def add_status(wb: Workbook, package, tab, x: float, y: float, text: str, name: str) -> Dict[str, list]:
+    """A status pair (icon + word, design rules §9) from the admin console book:
+    a 16 icon and a 14px text in a 44 box, the icon 18 below the box top (§5)."""
+    icon = wb.insert_widget(tab, package.get_reference_widget(*STATUS_ICON_REF, whole_group=False),
+                            x=x, y=y + 18)
+    t = wb.insert_widget(tab, package.get_reference_widget(*STATUS_TEXT_REF, whole_group=False),
+                         x=x + 16 + 8 - 12, y=y)
+    tw = wb._locate(t["id"], tab)[1]
+    tw["style"].update({"width": _fmt_px(220), "height": _fmt_px(44)})
+    wb.set_text(t["id"], text)
+    wb.set_name(t["id"], name)
+    return {"added": [f"status icon {icon['id']}", f"status text {t['id']} {text!r}"],
+            "ids": [icon["id"], t["id"]]}
+
+
+def set_launcher_tile(wb: Workbook, package, tab, button_ref: str, title: str,
+                      description: str, icon: Optional[str] = None,
+                      navigation: Optional[dict] = None) -> Dict[str, list]:
+    """
+    Fill a launcher tile copied from the Launcher book (§12): the tile button's
+    title (20px) and description (14px Gray 70) spans, its link, and the icon
+    drawn in the Gray 10 tile shape under it (same box). The icon comes from
+    PAW-icons.md, Blue 60, 20 px at 16, 16.
+    """
+    t = wb._tab(tab)
+    btn = wb._locate(button_ref, tab)[1]
+    mi = _mi(btn)
+    markup = _content_html(mi)
+    spans = list(re.finditer(r'(<span style="display: block;[^"]*">)([^<]*)(</span>)', markup))
+    if len(spans) < 2:
+        raise PawError(f"{btn['id']} is not a launcher tile button (title and description spans)")
+    for m, text in reversed(list(zip(spans[:2], (title, description)))):
+        markup = markup[:m.start(2)] + html_escape(text) + markup[m.end(2):]
+    markup = re.sub(r'aria-label="[^"]*"', f'aria-label="{html_escape(title)}"', markup)
+    _set_content_html(mi, markup)
+    mi["name"] = title
+    mi["navigationProperty"] = navigation or False
+    done = [f"tile {btn['id']}: {title!r}"]
+    if icon:
+        box = _style_box(btn)
+        shape = next((w for w in wb._widgets(t) if kind_of(w) == "shape"
+                      and _style_box(w) == box), None)
+        if shape is None:
+            raise PawError(f"no tile shape under {btn['id']}")
+        body = re.sub(r"^<svg[^>]*>|</svg>$", "", package.icon_svg(icon, ink="#0f62fe")).strip()
+        smi = _mi(shape)
+        svg, n = re.subn(r'(<g transform="translate\(16 16\) scale\(1\.25\)">).*?(</g>)',
+                         lambda m: m.group(1) + body + m.group(2), _content_html(smi), count=1,
+                         flags=re.S)
+        if not n:
+            raise PawError(f"tile shape {shape['id']} has no icon group to replace")
+        _set_content_html(smi, svg)
+        done.append(f"tile icon {icon!r} in {shape['id']}")
+    wb._log.extend(done)
+    return {"changes": done}
+
+
+def html_escape(text: str) -> str:
+    import html
+    return html.escape(text, quote=True)
+
+
+def add_nav_row(wb: Workbook, package, tab, y: float) -> Dict[str, list]:
+    """
+    One button per tab, left to right in tab order, 160 x 32, 16 apart: the
+    current tab primary (no link), the others tertiary with a link to their tab.
+    Not in the design package, which navigates from the PAW application panel:
+    a deliberate exception the consultant asked for.
+    """
+    from paw_mcp.paw_workbook import navigation_to_tab
+    current = wb._tab(tab)
+    added = []
+    for i, t in enumerate(wb._tabs()):
+        x = MARGIN + i * (BUTTON_W + BUTTON_GAP)
+        if t is current:
+            out = add_button(wb, package, tab, wb._tab_title(t), role="primary", x=x, y=y)
+        else:
+            out = add_button(wb, package, tab, wb._tab_title(t), role="tertiary",
+                             navigation=navigation_to_tab(t["id"], wb._tab_title(t)), x=x, y=y)
+        added += out["added"]
+    if MARGIN + len(wb._tabs()) * (BUTTON_W + BUTTON_GAP) - BUTTON_GAP > wb.page_size()[0] - MARGIN:
+        raise PawError("too many tabs for one navigation row")
+    return {"added": added}
+
+
 def _first_button_id(package) -> str:
     for line in package.reference_summary("buttons").splitlines():
         parts = line.split()

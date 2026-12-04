@@ -431,6 +431,23 @@ def workbook_open_workbook(path: str) -> Dict:
 
 
 @mcp.tool()
+def workbook_new_book(path: str, name: str, tabs: List[str],
+                      template: str = "single-table") -> Dict:
+    """ Create a new, empty book (design rules §12 From scratch) as a local JSON
+    file at 'path', with the given tab names, built on a reference book's page
+    settings ('template', Laptop 1440 x 1440), and open it as a session keyed
+    by 'path'. Push it to PAW later with workbook_push(path, 'copy',
+    copy_name=..., copy_folder_id=...). """
+    wb = Workbook.new_book(_get_package().reference(template), name, tabs)
+    wb.path = path
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(wb.doc, f, indent=2, ensure_ascii=False)
+    _sessions.pop(path, None)
+    s = _session(path)
+    return {"book": path, "name": name, "tabs": s.wb.list_tabs()}
+
+
+@mcp.tool()
 def workbook_close_workbook(book: str) -> str:
     """ Drop a book's session. Its versions stay in the history. """
     _sessions.pop(book, None)
@@ -515,24 +532,31 @@ def _parent_folder_id(path: str) -> str:
 
 @mcp.tool()
 def workbook_push(book: str, target: str, copy_name: Optional[str] = None,
-                  copy_folder_id: Optional[str] = None, allow_errors: bool = False) -> Dict:
+                  copy_folder_id: Optional[str] = None, allow_errors: bool = False,
+                  original_id: Optional[str] = None) -> Dict:
     """ DESTRUCTIVE: write a book to PAW. 'target' is required:
     - 'copy': create a new book (default name '<name> - redesigned', in the
       same folder unless copy_folder_id is given). The original is untouched.
-      A local file (e.g. a new page) is pushed this way only, with
-      copy_folder_id and copy_name.
-    - 'original': overwrite the book the session was pulled from.
+      A local file (e.g. a new book) is pushed this way with copy_folder_id
+      and copy_name.
+    - 'original': overwrite the book the session was pulled from; for a local
+      file, the PAW book named by original_id (e.g. its earlier push).
     Ask the consultant which one, unless they said. Runs design_check first
     and refuses on errors unless allow_errors=True. Saves the push as a version. """
     s = _session(book)
     if target not in ("copy", "original"):
         raise PawError("target must be 'copy' or 'original'")
-    if s.asset is None:
-        # a local file (e.g. a new page built from a reference book): only as a new book
-        if target != "copy" or not copy_folder_id or not copy_name:
+    if s.asset is None or (s.asset.get("id") is None and original_id):
+        # a local file (e.g. a new book): as a new book, or over the PAW book it
+        # was pushed to before (original_id)
+        if target == "original" and original_id:
+            a = _get_paw().assets.get_asset(original_id)
+            s.asset = {"id": original_id, "name": a.name, "path": a.path, "type": a.type}
+        elif target != "copy" or not copy_folder_id or not copy_name:
             raise PawError(f"{book!r} is a local file: push it with target='copy', "
-                           "copy_folder_id and copy_name")
-        s.asset = {"id": None, "name": copy_name, "path": None, "type": "dashboard"}
+                           "copy_folder_id and copy_name, or target='original' and original_id")
+        else:
+            s.asset = {"id": None, "name": copy_name, "path": None, "type": "dashboard"}
     check = design_rules.check(s.wb)
     if check["errors"] and not allow_errors:
         raise PawError("design_check found errors; fix them first (or pass allow_errors=True):\n"
@@ -834,7 +858,7 @@ def design_layout_title_row(book: str, tab: Union[str, int]) -> Dict:
 @_versioned
 def workbook_add_tab(book: str, title: str, copy_from: Optional[Union[str, int]] = None,
                      reference: Optional[str] = None,
-                     after: Optional[Union[str, int]] = None) -> Dict:
+                     after: Optional[Union[str, int]] = None, first: bool = False) -> Dict:
     """ Add a tab (sheet) to the book, with fresh IDs throughout:
     - copy_from only: a copy of that tab of this book, including its selector
       state, so its grids open on the same members;
@@ -847,7 +871,101 @@ def workbook_add_tab(book: str, title: str, copy_from: Optional[Union[str, int]]
     package_doc = _get_package().reference(reference) if reference else None
     if reference and copy_from is None:
         raise PawError("give copy_from (a tab index or title of the reference book)")
-    return _wb(book).add_tab(title, copy_from=copy_from, source_doc=package_doc, after=after)
+    return _wb(book).add_tab(title, copy_from=copy_from, source_doc=package_doc, after=after,
+                             first=first)
+
+
+@mcp.tool()
+@_versioned
+def workbook_rename_tab(book: str, tab: Union[str, int], title: str) -> Dict:
+    """ Rename a tab. The design package keeps tab names; rename only on request
+    or in a new book. """
+    return _wb(book).rename_tab(tab, title)
+
+
+@mcp.tool()
+@_versioned
+def workbook_set_link(book: str, ref: Union[str, int], open_tab: Optional[Union[str, int]] = None,
+                      open_book_id: Optional[str] = None,
+                      open_book_tab: Optional[Union[str, int]] = None,
+                      pass_context: bool = True,
+                      tab: Optional[Union[str, int]] = None) -> Dict:
+    """ Link a button (or the one button in a group, e.g. a Home link) that this
+    session added: to a tab of this book, or to another PAW book. Buttons that
+    were in the book when it was pulled are refused (existing links are a UI
+    pass). No target removes the link. """
+    wb = _wb(book)
+    if open_tab is not None and open_book_id:
+        raise PawError("give open_tab or open_book_id, not both")
+    nav = None
+    if open_tab is not None:
+        t = wb._tab(open_tab)
+        nav = navigation_to_tab(t["id"], wb._tab_title(t))
+    elif open_book_id:
+        nav = _book_link(open_book_id, open_book_tab, pass_context)
+    return wb.set_link(ref, nav, tab=tab)
+
+
+@mcp.tool()
+@_versioned
+def workbook_set_name(book: str, ref: Union[str, int], name: str,
+                      tab: Optional[Union[str, int]] = None) -> Dict:
+    """ Set a widget's name, e.g. 'Connect data: <what it shows>' for a
+    placeholder data widget (design rules §12 From scratch). """
+    return _wb(book).set_name(ref, name, tab=tab)
+
+
+@mcp.tool()
+@_versioned
+def design_add_kpi_card(book: str, tab: Union[str, int], x: float, y: float,
+                        label: str) -> Dict:
+    """ Add a KPI card from the Charts book (§11): tile 232 x 120, label, value,
+    arrow and delta cells. The cells keep the reference query as a placeholder
+    and are named 'Connect data: <label>' (a UI pass). Cards go 264 apart. """
+    return design_rules.add_kpi_card(_wb(book), _get_package(), tab, x, y, label)
+
+
+@mcp.tool()
+@_versioned
+def design_add_intro_band(book: str, tab: Union[str, int], y: float, text: str,
+                          lines: int = 2) -> Dict:
+    """ Add an intro band (§12 Text page) for instructions: full content width,
+    Gray 10, 'information' icon, 16px text of 'lines' lines. """
+    return design_rules.add_intro_band(_wb(book), _get_package(), tab, y, text, lines=lines)
+
+
+@mcp.tool()
+@_versioned
+def design_add_status(book: str, tab: Union[str, int], x: float, y: float, text: str,
+                      name: str = "Status") -> Dict:
+    """ Add a status pair (icon + word, §9) at x, y (a 44-high text box). """
+    return design_rules.add_status(_wb(book), _get_package(), tab, x, y, text, name)
+
+
+@mcp.tool()
+@_versioned
+def design_set_launcher_tile(book: str, tab: Union[str, int], tile: str, title: str,
+                             description: str, icon: Optional[str] = None,
+                             open_tab: Optional[Union[str, int]] = None) -> Dict:
+    """ Fill a launcher tile (copied from the Launcher book): title, description,
+    icon (from design_list_icons, no icon twice on a page) and a link to a tab of
+    this book. 'tile' is the tile's button id. """
+    wb = _wb(book)
+    nav = None
+    if open_tab is not None:
+        t = wb._tab(open_tab)
+        nav = navigation_to_tab(t["id"], wb._tab_title(t))
+    return design_rules.set_launcher_tile(wb, _get_package(), tab, tile, title, description,
+                                          icon=icon, navigation=nav)
+
+
+@mcp.tool()
+@_versioned
+def design_add_nav_row(book: str, tab: Union[str, int], y: float = 136) -> Dict:
+    """ Add a row of buttons, one per tab: the current tab primary, the others
+    tertiary with a link. Not a design package component (it navigates from the
+    PAW application panel): use only when the consultant asks for navigation. """
+    return design_rules.add_nav_row(_wb(book), _get_package(), tab, y)
 
 
 @mcp.tool()

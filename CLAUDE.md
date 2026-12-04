@@ -114,6 +114,16 @@ book-history/        # gitignored: the version history repo (its own git repo)
   `rows`, shrunk equally to 313 to fit. Tests scramble each layout reference book and
   check it is rebuilt exactly. Live (2026-12-03): the Test1 redesign in 12 tool calls
   instead of ~45, same boxes as the hand-built one ('Test1 - layout check').
+- New books (2026-12-04, 'Headcount Planning' in shared/PAW Connector): `workbook_new_book`
+  (empty book from a reference's page settings, local file session), `workbook_rename_tab`,
+  `workbook_set_name` ('Connect data: ...'), `design_add_kpi_card` (5 widgets from the
+  Charts book KPI tab), `design_add_intro_band` (instructions), `design_add_status`,
+  `design_add_nav_row` (a deliberate exception the user asked for: the package navigates
+  from the PAW application panel), `design_set_launcher_tile` (title, description, icon
+  in the tile shape's SVG, link), `workbook_set_link` (only for widgets added in the
+  session: existing links stay protected), `workbook_add_tab(first=True)`, and
+  `workbook_push(target='original', original_id=...)` for a local book pushed before.
+  Some icon entries in PAW-icons.md carry a usage line before the SVG.
 - Process buttons: deferred by the user (2026-12-03). Known shape from a PAW 3210 export:
   `runProcessProperty` = `isRunProcessToggled`, `selectedDatabase` (TM1 db),
   `selectedProcess`, `savedRowsStates` (one entry per parameter: Name, Prompt, Type,

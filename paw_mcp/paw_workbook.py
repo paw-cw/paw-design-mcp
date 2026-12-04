@@ -1064,7 +1064,7 @@ class Workbook:
     # -- tabs --------------------------------------------------------------
 
     def add_tab(self, title: str, copy_from: Any = None, source_doc: Optional[dict] = None,
-                after: Any = None) -> dict:
+                after: Any = None, first: bool = False) -> dict:
         """
         Add a tab, as json-guide §3 describes for overflow tabs: a copy of an
         existing tab ('copy_from', a tab of this book or of 'source_doc', e.g.
@@ -1115,6 +1115,8 @@ class Workbook:
         layout_items = self.doc["layout"]["items"]
         anchor = self._tab(after) if after is not None else (src if same_book and src is not None else None)
         pos = layout_items.index(anchor) + 1 if anchor is not None else len(layout_items)
+        if first:
+            pos = layout_items.index(tabs[0])
         layout_items.insert(pos, new)
 
         for hex6 in sorted(set(re.findall(r"customColor([0-9A-Fa-f]{6})", json.dumps(new)))):
@@ -1142,6 +1144,93 @@ class Workbook:
                 "copied_from": old_tab_id if src is not None else None,
                 "widgets": len(self._widgets(new)), "sync_copied": sync_copied,
                 "notes": notes}
+
+    def rename_tab(self, ref: Any, title: str) -> dict:
+        """Rename a tab (every language of its title). Links to it from this book
+        carry the old label until fixed in PAW."""
+        title = (title or "").strip()
+        if not title:
+            raise PawError("a tab needs a title")
+        t = self._tab(ref)
+        if any(x is not t and self._tab_title(x).lower() == title.lower() for x in self._tabs()):
+            raise PawError(f"a tab called {title!r} already exists")
+        old = self._tab_title(t)
+        tt = t.setdefault("title", {}).setdefault("translationTable", {})
+        for lang in list(tt) or ["Default"]:
+            tt[lang] = title
+        self._log.append(f"rename tab {old!r} -> {title!r}")
+        return {"id": t["id"], "old": old, "title": title}
+
+    def set_link(self, ref: Any, navigation: Any, tab: Any = None) -> dict:
+        """
+        Set the link of a button this session added (a new book, a new Home link
+        or tile). A widget that was in the book when it was pulled or opened is
+        refused: the design package never edits an existing navigationProperty.
+        A group is resolved to the one button inside it.
+        """
+        _t, w, _ = self._locate(ref, tab)
+        if w.get("type") == "group":
+            buttons = [c for c in self._descendants(w) if kind_of(c) == "actionButton"]
+            if len(buttons) != 1:
+                raise PawError(f"group {w['id']} holds {len(buttons)} buttons; name one")
+            w = buttons[0]
+        if kind_of(w) != "actionButton":
+            raise PawError(f"{w['id']} is {kind_of(w)}, not a button")
+        existing = {i for tab_ in self.baseline_snapshot["tabs"].values() for i in tab_["ids"]}
+        if w["id"] in existing:
+            raise PawError(f"{w['id']} was in the book when it was pulled: the design package "
+                           "never edits an existing link (a UI pass)")
+        _mi(w)["navigationProperty"] = navigation or False
+        self._log.append(f"link {w['id']}")
+        return {"id": w["id"], "linked": bool(navigation)}
+
+    def set_name(self, ref: Any, name: str, tab: Any = None) -> dict:
+        """Set a widget's name (Models_internal.name), e.g. 'Connect data: <what>'."""
+        _t, w, _ = self._locate(ref, tab)
+        mi = _mi(w)
+        if isinstance(mi.get("name"), dict):
+            mi["name"].setdefault("translationTable", {})["Default"] = name
+        else:
+            mi["name"] = name
+        self._log.append(f"name {w['id']} -> {name!r}")
+        return {"id": w["id"], "name": name}
+
+    @classmethod
+    def new_book(cls, template: dict, name: str, tab_titles: List[str]) -> "Workbook":
+        """
+        A new, empty book (design rules §12 From scratch): the template's page
+        settings and palette, fresh layout, tab and page ids, sync.values empty,
+        selectedTabId the first tab. Book and first tab take the given names.
+        """
+        if not tab_titles:
+            raise PawError("a new book needs at least one tab")
+        doc = copy.deepcopy(template)
+        doc["name"] = name
+        doc["pageContext"] = []
+        doc.setdefault("sync", {})["values"] = {}
+        doc["mdvConditionalFormatDefinitions"] = []
+        layout = doc["layout"]
+        first = next(t for t in layout["items"] if t.get("type") == "container")
+        layout["items"] = [first]
+        page = next(c for c in first["items"] if c.get("type") == "genericPage")
+        page["items"] = [w for w in page.get("items", []) if w.get("type") == "templateIndicator"]
+        wb = cls(doc)
+        layout["id"] = wb.mint_unique_id()
+        first["id"] = wb.mint_unique_id()
+        first.pop("from", None)
+        first.pop("clones", None)
+        page["id"] = wb.mint_unique_id()
+        for w in page["items"]:
+            w["id"] = wb.mint_unique_id()
+        tt = first.setdefault("title", {}).setdefault("translationTable", {})
+        for lang in list(tt) or ["Default"]:
+            tt[lang] = tab_titles[0]
+        for title in tab_titles[1:]:
+            wb.add_tab(title)
+        layout["selectedTabId"] = first["id"]
+        fresh = cls(doc)  # a new book: its own baseline, nothing to protect yet
+        fresh._log.append(f"new book {name!r} with tabs {tab_titles}")
+        return fresh
 
     @staticmethod
     def _tab_title(tab: dict) -> str:
